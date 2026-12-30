@@ -1,0 +1,94 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  source-release:
+    name: Verify and Publish Source Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install dependencies and verify
+        shell: bash
+        run: |
+          if [ -f pyproject.toml ]; then
+            uv sync --frozen || uv sync
+          fi
+          mapfile -t py_files < <(git ls-files '*.py')
+          if [ "${#py_files[@]}" -gt 0 ]; then
+            python -m py_compile "${py_files[@]}"
+          fi
+          if [ -d tests ] && [ -n "$(find tests -name 'test_*.py' -print -quit)" ]; then
+            uv run --no-sync python -m unittest discover -s tests -p "test_*.py" -v
+          fi
+          if [ -f ui/app.js ]; then
+            node --check ui/app.js
+          fi
+
+      - name: Package clean source archives
+        shell: bash
+        run: |
+          mkdir -p dist
+          TAG="${GITHUB_REF_NAME}"
+          NAME="RelaySwitcher-${TAG}"
+          git archive --format=tar.gz --prefix="${NAME}/" -o "dist/${NAME}-source.tar.gz" HEAD
+          git archive --format=zip --prefix="${NAME}/" -o "dist/${NAME}-source.zip" HEAD
+          cd dist
+          sha256sum "${NAME}-source.tar.gz" "${NAME}-source.zip" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/*.tar.gz \
+            dist/*.zip \
+            dist/SHA256SUMS.txt \
+            --title "RelaySwitcher ${GITHUB_REF_NAME}" \
+            --generate-notes \
+            --verify-tag
+
+  # Future native desktop build matrix (enable after selecting Tauri v2 or Wails in docs/research/ARCHITECTURE_STACK.md):
+  # native-binaries:
+  #   name: Build Native Binary (${{ matrix.target }})
+  #   needs: source-release
+  #   strategy:
+  #     fail-fast: false
+  #     matrix:
+  #       include:
+  #         - os: windows-latest
+  #           target: x86_64-pc-windows-msvc
+  #         - os: macos-latest
+  #           target: aarch64-apple-darwin
+  #         - os: ubuntu-latest
+  #           target: x86_64-unknown-linux-gnu
+  #   runs-on: ${{ matrix.os }}
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     # Add Tauri v2 (cargo tauri build) or Wails (wails build) steps and attach artifacts + checksums.
