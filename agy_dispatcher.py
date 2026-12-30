@@ -158,7 +158,7 @@ description: >-
   Relay", or wants to orchestrate boards, skills, and OpenCode sessions directly.
 ---
 
-# Relay Executor & AGY-Direct Orchestrator (v4.2, v4.0-compat: Satu Jiwa, Multi-Role Swarm, OpenCode Failover & QA Gate)
+# RelaySwitcher Executor & AGY-Direct Orchestrator (v5.1, v4.2, v4.0-compat: Satu Jiwa, Multi-Role Swarm, OpenCode Failover & QA Gate)
 
 Jalankan task Relay di Antigravity Desktop dalam dua mode lewat `gemini-agy-hub` (`http://127.0.0.1:{int(hub_port)}/mcp`, tetap jalan meski Gemini habis kuota atau tunnel Cloudflare mati):
 - **Mode 1 - Executor**: saat menerima sesi `[Relay #<id>]` yang di-dispatch oleh Gemini/Relay.
@@ -203,6 +203,13 @@ Gunakan mode ini ketika Gemini kehabisan kuota atau pengguna ingin membangun/mel
    - Panggil `submit_review(task_id=<tid>, verdict="approved"|"changes_requested", feedback="[AGY-Direct Review] ...", revision_subtasks=[...])`. Catatan: `kanban_store.submit_review` saat ini selalu mencatat pengirim pesan sebagai `gemini`, jadi **wajib awali `feedback` dengan `[AGY-Direct Review]`** agar riwayat audit tetap jujur.
    - Jika masih ada celah/bug/UI slop, pilih `changes_requested`, perbaiki, dan ulangi sampai benar-benar bersih; lalu panggil `update_task_flow(task_id=<tid>, action="confirm_final_deal", note="[AGY-Direct] ...")` jika diminta.
    - Berikan ringkasan board yang jujur ke pengguna (ID tiket, role, status Final Deal, bukti uji, sisa risiko).
+
+## Mode 3: Cross-Executor Swarm (`orchestrate_swarm` MCP tool)
+Gunakan tool MCP `orchestrate_swarm` saat tugas besar dapat dipecah menjadi 2-8 worker paralel dengan kepemilikan file yang **tidak bertabrakan**:
+- `orchestrate_swarm(action="plan_and_spawn", board_id=<id>, goal="...", workspace_path="...", max_parallel=2, workers=[{{role, title, instruction, owns_files:[...], executor:"auto|opencode|agy|gemini", model:"auto"}}])` -> menolak otomatis (`file_ownership_conflict`) bila ada overlap `owns_files`. Worker `opencode` berjalan paralel dengan ranking model free-tier berbasis benchmark + failover 429 otomatis (tanpa IP/WARP rotation).
+- `orchestrate_swarm(action="status", swarm_id="swm-...")` / `orchestrate_swarm(action="list")` -> pantau progres semua worker dan status review.
+- `orchestrate_swarm(action="review_worker", swarm_id="swm-...", task_id=<tid>, verdict="approved"|"needs_revision", feedback="...", auto_respawn=True)` -> approve atau respawn sub-agent revisi dengan feedback.
+- `orchestrate_swarm(action="stop", swarm_id="swm-...")` -> hentikan seluruh sub-agent aktif dalam swarm.
 
 ## Self-Registering the Relay Bridge (if needed)
 
