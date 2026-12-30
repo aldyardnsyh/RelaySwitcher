@@ -31,7 +31,9 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from agy_capabilities import AgyCapabilityService
 from cloudflared_manager import CloudflaredManager
+from dependency_manager import DependencyManager
 from gemini_quota import GeminiQuotaTracker
+from swarm_orchestrator import SwarmOrchestrator
 from update_checker import UpdateCheckerService
 from context_envelope import (
     MAX_IMAGE_BYTES,
@@ -71,6 +73,9 @@ try:
     from agy_dispatcher import AgyBridgeManager
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
+
+APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
+APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
 IS_FROZEN = bool(getattr(sys, "frozen", False))
 APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)).resolve()
@@ -504,6 +509,25 @@ def _get_gemini_quota_tracker() -> GeminiQuotaTracker:
             save_cache=lambda k, v: _get_store().set_cache(k, v),
         )
     return _gemini_quota_fallback_tracker
+
+
+_swarm_fallback_orchestrator: SwarmOrchestrator | None = None
+
+
+def _get_swarm_orchestrator() -> SwarmOrchestrator:
+    global _swarm_fallback_orchestrator
+    if _active_runtime is not None and getattr(_active_runtime, "swarm_orchestrator", None) is not None:
+        return _active_runtime.swarm_orchestrator
+    if _swarm_fallback_orchestrator is None:
+        _swarm_fallback_orchestrator = SwarmOrchestrator(
+            _get_store(),
+            opencode_manager=_get_opencode_manager(),
+            agy_bridge=_get_bridge(),
+            skill_catalog=get_skill_catalog_service(),
+            allowed_roots_getter=_allowed_workspace_roots,
+            on_event=lambda name, meta: _publish_board_event(name, meta=meta),
+        )
+    return _swarm_fallback_orchestrator
 
 
 def _log_comm(
@@ -2731,6 +2755,73 @@ def workspace_fs(
     return res
 
 
+@mcp.tool()
+def orchestrate_swarm(
+    action: Literal["spawn", "status", "list", "review", "stop"] = "list",
+    board_id: int = 1,
+    goal: str = "",
+    workers: list[dict] | None = None,
+    workspace_path: str = "",
+    max_parallel: int = 2,
+    default_executor: str = "auto",
+    require_review_gate: bool = True,
+    free_only: bool = True,
+    created_by: str = "gemini",
+    swarm_id: str = "",
+    task_id: int = 0,
+    verdict: Literal["approved", "needs_revision", "changes_requested"] = "approved",
+    feedback: str = "",
+    auto_respawn: bool = True,
+    limit: int = 20,
+) -> dict:
+    """[All: Gemini / AGY / OpenCode] Spawn, monitor, review, or stop parallel specialist sub-agent swarms with strict file-ownership conflict detection and benchmark-ranked free-model HTTP 429 failover (no IP/WARP rotation)."""
+    orch = _get_swarm_orchestrator()
+    if action == "list":
+        return {"ok": True, "swarms": orch.list_swarms(limit=max(1, min(int(limit or 20), 50)))}
+    if action == "status":
+        if not str(swarm_id or "").strip():
+            return _error_body("bad_request", "swarm_id wajib diisi untuk action='status'.")
+        return orch.get_swarm(str(swarm_id).strip())
+    if action == "stop":
+        if not str(swarm_id or "").strip():
+            return _error_body("bad_request", "swarm_id wajib diisi untuk action='stop'.")
+        return orch.stop_swarm(str(swarm_id).strip())
+    if action == "review":
+        if not str(swarm_id or "").strip() or int(task_id or 0) <= 0:
+            return _error_body("bad_request", "swarm_id dan task_id wajib diisi untuk action='review'.")
+        return orch.review_worker(
+            str(swarm_id).strip(),
+            int(task_id),
+            verdict=str(verdict or "approved"),
+            feedback=str(feedback or ""),
+            auto_respawn=bool(auto_respawn),
+            reviewer=str(created_by or "gemini"),
+        )
+    if action == "spawn":
+        if not str(goal or "").strip() or not isinstance(workers, list) or not workers:
+            return _error_body("bad_request", "goal dan workers (1..8) wajib diisi untuk action='spawn'.")
+        res = orch.plan_and_spawn(
+            int(board_id or 1),
+            str(goal).strip(),
+            workers,
+            workspace_path=str(workspace_path or ""),
+            max_parallel=int(max_parallel or 2),
+            default_executor=str(default_executor or "auto"),
+            require_review_gate=bool(require_review_gate),
+            created_by=str(created_by or "gemini"),
+            free_only=bool(free_only),
+        )
+        _log_comm(
+            str(created_by or "gemini"),
+            "orchestrate_swarm:spawn",
+            "ok" if res.get("ok") else "rejected",
+            f"goal={str(goal)[:80]} err={res.get('error', '')}",
+            board_id=int(board_id or 1),
+        )
+        return res
+    return _error_body("bad_request", f"Unknown orchestrate_swarm action '{action}'.")
+
+
 # ---------------------------------------------------------------------------
 # Runtime Controller & Starlette App Factory
 # ---------------------------------------------------------------------------
@@ -2742,7 +2833,7 @@ class HubRuntime:
         on_show_window: Callable[[], None] | None = None,
     ) -> None:
         self.config = load_config()
-        self.tunnel = tunnel or CloudflaredManager()
+        self.tunnel = tunnel or CloudflaredManager(app_dir=APP_DIR, data_dir=DATA_DIR)
         self.on_show_window = on_show_window
         self.started_at = _now()
         self._started_monotonic = time.monotonic()
@@ -2752,6 +2843,17 @@ class HubRuntime:
         self.opencode_manager = _make_opencode_manager(self.config)
         self.event_bus = event_bus
         init_db()
+        self.deps = DependencyManager(app_dir=APP_DIR, data_dir=DATA_DIR, local_port=self.port)
+        self._deps_cache: dict | None = None
+        self._deps_cache_at: float = 0.0
+        self.swarm_orchestrator = SwarmOrchestrator(
+            _get_store(),
+            opencode_manager=self.opencode_manager,
+            agy_bridge=self.agy_bridge,
+            skill_catalog=get_skill_catalog_service(),
+            allowed_roots_getter=_allowed_workspace_roots,
+            on_event=lambda name, meta: _publish_board_event(name, meta=meta),
+        )
         self.gemini_quota = GeminiQuotaTracker(
             load_cache=lambda k: _get_store().get_cache(k),
             save_cache=lambda k, v: _get_store().set_cache(k, v),
@@ -2804,6 +2906,15 @@ class HubRuntime:
             named_tunnel_hostname=str(self.config.get("named_tunnel_hostname", "")),
         )
 
+    def get_deps_status(self, force_refresh: bool = False) -> dict:
+        now_m = time.monotonic()
+        if not force_refresh and self._deps_cache is not None and (now_m - self._deps_cache_at) < 30.0:
+            return self._deps_cache
+        snap = self.deps.get_status()
+        self._deps_cache = snap
+        self._deps_cache_at = now_m
+        return snap
+
     def state_payload(self) -> dict:
         tunnel_snap = self.tunnel.snapshot()
         urls = self.get_gemini_urls()
@@ -2816,6 +2927,8 @@ class HubRuntime:
             "app": {
                 "name": "RelaySwitcher",
                 "version": "5.0.0",
+                "publisher": APP_PUBLISHER,
+                "copyright": APP_COPYRIGHT,
                 "port": self.port,
                 "theme": self.config.get("theme", "light"),
                 "default_executor": str(self.config.get("default_executor", "auto")),
@@ -2863,6 +2976,7 @@ class HubRuntime:
                 "diagnostics": tunnel_snap.get("diagnostics") or {},
                 "binary_found": tunnel_snap["binary_found"],
                 "binary_path": tunnel_snap["binary_path"],
+                "binary_source": tunnel_snap.get("binary_source", "missing"),
                 "named_mode": bool(
                     self.config.get("named_tunnel_token") and self.config.get("named_tunnel_hostname")
                 ),
@@ -2875,6 +2989,8 @@ class HubRuntime:
             "quota_guard_last": guard,
             "gemini_quota": self.gemini_quota.get_view(agy_gemini_snapshot=agy_cap_view),
             "update_status": self.update_checker.get_cached_view(),
+            "dependencies": self._deps_cache if self._deps_cache is not None else self.get_deps_status(),
+            "swarms": self.swarm_orchestrator.list_swarms(limit=10),
             "skills_summary": {
                 "total_skills": int(skill_cat.get("total_skills") or 0),
                 "total_clusters": int(skill_cat.get("total_clusters") or 0),
@@ -3250,6 +3366,100 @@ def build_app(runtime: HubRuntime) -> object:
     async def api_update_check(request: Request):
         force = request.query_params.get("refresh", "").strip().lower() in ("1", "true", "yes")
         res = await asyncio.to_thread(runtime.update_checker.check, force)
+        return JSONResponse(res)
+
+    async def api_deps_status(request: Request):
+        force = request.query_params.get("refresh", "").strip().lower() in ("1", "true", "yes")
+        status = await asyncio.to_thread(runtime.get_deps_status, force)
+        return JSONResponse({"ok": True, **status})
+
+    async def api_deps_install_cloudflared(_: Request):
+        res = await asyncio.to_thread(runtime.deps.install_cloudflared)
+        if res.get("ok"):
+            runtime.tunnel.refresh_binary()
+            _log_comm("deps", "install_cloudflared", status="ok", detail=f"version={res.get('version', '')} source={res.get('source', '')}")
+        else:
+            _log_comm("deps", "install_cloudflared", status="error", detail=str(res.get("error", ""))[:200])
+        deps_status = await asyncio.to_thread(runtime.get_deps_status, True)
+        code = 200 if res.get("ok") else 502
+        return JSONResponse({**res, "dependencies": deps_status}, status_code=code)
+
+    async def api_deps_configure_opencode(_: Request):
+        res = await asyncio.to_thread(runtime.deps.configure_opencode_mcp, runtime.local_mcp_url)
+        if res.get("ok"):
+            _log_comm("deps", "configure_opencode_mcp", status="ok", detail=f"path={res.get('path', '')} changed={res.get('changed')}")
+        else:
+            _log_comm("deps", "configure_opencode_mcp", status="error", detail=str(res.get("error", ""))[:200])
+        deps_status = await asyncio.to_thread(runtime.get_deps_status, True)
+        code = 200 if res.get("ok") else 500
+        return JSONResponse({**res, "dependencies": deps_status}, status_code=code)
+
+    async def api_swarm_runs(request: Request):
+        raw_limit = request.query_params.get("limit", "20").strip()
+        try:
+            limit = max(1, min(50, int(raw_limit)))
+        except ValueError:
+            return JSONResponse(_error_body("unprocessable_entity", "limit harus integer (1..50)."), status_code=422)
+        return JSONResponse({"ok": True, "swarms": runtime.swarm_orchestrator.list_swarms(limit=limit)})
+
+    async def api_swarm_get(request: Request):
+        swarm_id = str(request.path_params["swarm_id"]).strip()
+        res = runtime.swarm_orchestrator.get_swarm(swarm_id)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 404)
+
+    async def api_swarm_spawn(request: Request):
+        body = await _safe_json(request)
+        goal = str(body.get("goal") or "").strip()
+        workers = body.get("workers")
+        if not goal or not isinstance(workers, list) or not workers:
+            return JSONResponse(_error_body("unprocessable_entity", "goal dan workers (list 1..8) wajib diisi."), status_code=422)
+        try:
+            board_id = int(body.get("board_id", 1))
+            max_parallel = int(body.get("max_parallel", 2))
+        except (TypeError, ValueError):
+            return JSONResponse(_error_body("unprocessable_entity", "board_id dan max_parallel harus integer."), status_code=422)
+        res = await asyncio.to_thread(
+            runtime.swarm_orchestrator.plan_and_spawn,
+            board_id,
+            goal,
+            workers,
+            workspace_path=str(body.get("workspace_path") or ""),
+            max_parallel=max_parallel,
+            default_executor=str(body.get("default_executor") or "auto"),
+            require_review_gate=bool(body.get("require_review_gate", True)),
+            created_by=str(body.get("created_by") or "ui"),
+            free_only=bool(body.get("free_only", runtime.config.get("opencode_free_only", True))),
+        )
+        if not res.get("ok"):
+            return JSONResponse(res, status_code=422)
+        return JSONResponse(res, status_code=201)
+
+    async def api_swarm_stop(request: Request):
+        swarm_id = str(request.path_params["swarm_id"]).strip()
+        res = await asyncio.to_thread(runtime.swarm_orchestrator.stop_swarm, swarm_id)
+        return JSONResponse(res, status_code=200 if res.get("ok") else 404)
+
+    async def api_swarm_review(request: Request):
+        body = await _safe_json(request)
+        swarm_id = str(body.get("swarm_id") or "").strip()
+        if not swarm_id or "task_id" not in body:
+            return JSONResponse(_error_body("unprocessable_entity", "swarm_id dan task_id wajib diisi."), status_code=422)
+        try:
+            task_id = int(body["task_id"])
+        except (TypeError, ValueError):
+            return JSONResponse(_error_body("unprocessable_entity", "task_id harus integer."), status_code=422)
+        res = await asyncio.to_thread(
+            runtime.swarm_orchestrator.review_worker,
+            swarm_id,
+            task_id,
+            str(body.get("verdict") or "approved"),
+            str(body.get("feedback") or ""),
+            auto_respawn=bool(body.get("auto_respawn", True)),
+            reviewer=str(body.get("reviewer") or "ui"),
+        )
+        if not res.get("ok"):
+            code = 404 if "not_found" in str(res.get("error") or "") else 422
+            return JSONResponse(res, status_code=code)
         return JSONResponse(res)
 
     async def api_token_regenerate(_: Request):
@@ -4100,6 +4310,14 @@ def build_app(runtime: HubRuntime) -> object:
         Route("/api/gemini/quota", api_gemini_quota, methods=["GET"]),
         Route("/api/gemini/quota", api_gemini_quota_update, methods=["POST"]),
         Route("/api/update/check", api_update_check, methods=["GET"]),
+        Route("/api/deps/status", api_deps_status, methods=["GET"]),
+        Route("/api/deps/install-cloudflared", api_deps_install_cloudflared, methods=["POST"]),
+        Route("/api/deps/configure-opencode", api_deps_configure_opencode, methods=["POST"]),
+        Route("/api/swarm/runs", api_swarm_runs, methods=["GET"]),
+        Route("/api/swarm/runs/{swarm_id}", api_swarm_get, methods=["GET"]),
+        Route("/api/swarm/spawn", api_swarm_spawn, methods=["POST"]),
+        Route("/api/swarm/stop/{swarm_id}", api_swarm_stop, methods=["POST"]),
+        Route("/api/swarm/review", api_swarm_review, methods=["POST"]),
         Route("/api/token/regenerate", api_token_regenerate, methods=["POST"]),
         Route("/api/antigravity/install", api_antigravity_install, methods=["POST"]),
         Route("/api/antigravity/uninstall", api_antigravity_uninstall, methods=["POST"]),

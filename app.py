@@ -420,7 +420,11 @@ class RelayDesktopApp:
         self._icon_applied = False
         self._show_lock = threading.Lock()
 
-        self.tunnel = CloudflaredManager(on_state_change=self._on_tunnel_state_change)
+        self.tunnel = CloudflaredManager(
+            on_state_change=self._on_tunnel_state_change,
+            app_dir=APP_DIR,
+            data_dir=DATA_DIR,
+        )
         self.runtime = HubRuntime(tunnel=self.tunnel, on_show_window=self.show_window)
 
     def _tray_tooltip(self, state: str) -> str:
