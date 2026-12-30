@@ -1,0 +1,1862 @@
+<!DOCTYPE html>
+<html lang="id" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RelaySwitcher</title>
+  <link rel="icon" href="/favicon.ico" />
+  <link rel="preload" href="/ui/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="preload" href="/ui/fonts/ibm-plex-mono-400-latin.woff2" as="font" type="font/woff2" crossorigin />
+  <link rel="stylesheet" href="/ui/styles.css" />
+</head>
+<body>
+  <div class="app-frame">
+    <!-- Left Sidebar Rail (macOS Desktop Chrome) -->
+    <aside class="sidebar" aria-label="Navigasi RelaySwitcher">
+      <div class="sidebar-top">
+        <div class="brand">
+          <img src="/assets/relay.svg" alt="" width="26" height="26" class="brand-mark" />
+          <span class="brand-name">RelaySwitcher</span>
+        </div>
+        <span class="sidebar-port" id="sidebar-port">:8765</span>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="sidebar-section-label">Navigasi</div>
+        <nav class="nav-list" role="tablist" aria-label="Menu utama" aria-orientation="vertical">
+          <button
+            type="button"
+            role="tab"
+            id="tab-connect"
+            class="nav-item is-active"
+            aria-selected="true"
+            aria-controls="panel-connect"
+            data-tab="connect"
+            data-page-title="Koneksi"
+            title="Koneksi"
+          >
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+              <rect x="2.5" y="5" width="4.5" height="4.5" rx="1.2" />
+              <path d="M7 7.25h10.5" />
+              <path d="M2.5 12.75H13" />
+              <circle cx="15.25" cy="12.75" r="2.25" />
+            </svg>
+            <span class="nav-label">Koneksi</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-projects"
+            class="nav-item"
+            aria-selected="false"
+            aria-controls="panel-projects"
+            data-tab="projects"
+            data-page-title="Project & Board"
+            title="Project & Board"
+          >
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M2.75 5.5A1.75 1.75 0 0 1 4.5 3.75h3.6l1.6 1.75h5.8a1.75 1.75 0 0 1 1.75 1.75v7.25a1.75 1.75 0 0 1-1.75 1.75H4.5a1.75 1.75 0 0 1-1.75-1.75V5.5Z" />
+            </svg>
+            <span class="nav-label">Project &amp; Board</span>
+            <span class="nav-badge" id="tab-projects-count" hidden>0</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-tasks"
+            class="nav-item"
+            aria-selected="false"
+            aria-controls="panel-tasks"
+            data-tab="tasks"
+            data-page-title="Task Board"
+            title="Task Board"
+          >
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+              <rect x="2.75" y="3.25" width="14.5" height="13.5" rx="2.25" />
+              <path d="M2.75 7.75h14.5" />
+              <path d="M8.5 7.75v9" />
+            </svg>
+            <span class="nav-label">Task Board</span>
+            <span class="nav-badge" id="tab-task-count" hidden>0</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-opencode"
+            class="nav-item"
+            aria-selected="false"
+            aria-controls="panel-opencode"
+            data-tab="opencode"
+            data-page-title="OpenCode"
+            title="OpenCode"
+          >
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+              <rect x="2.5" y="3.5" width="15" height="13" rx="2.25" />
+              <path d="M6.25 8l2.5 2-2.5 2" />
+              <path d="M10.5 12h3.25" />
+            </svg>
+            <span class="nav-label">OpenCode</span>
+            <span class="nav-badge" id="tab-opencode-count" hidden>0</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-logs"
+            class="nav-item"
+            aria-selected="false"
+            aria-controls="panel-logs"
+            data-tab="logs"
+            data-page-title="Log Koneksi"
+            title="Log Koneksi"
+          >
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M3.5 5.5h13" />
+              <path d="M3.5 10h10.5" />
+              <path d="M3.5 14.5h7.5" />
+            </svg>
+            <span class="nav-label">Log Koneksi</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="tab-skills"
+            class="nav-item"
+            aria-selected="false"
+            aria-controls="panel-skills"
+            data-tab="skills"
+            data-page-title="Skill & Role"
+            title="Skill & Role"
+          >
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+              <rect x="2.75" y="2.75" width="6" height="6" rx="1.4" />
+              <rect x="11.25" y="2.75" width="6" height="6" rx="1.4" />
+              <rect x="2.75" y="11.25" width="6" height="6" rx="1.4" />
+              <rect x="11.25" y="11.25" width="6" height="6" rx="1.4" />
+            </svg>
+            <span class="nav-label">Skill &amp; Role</span>
+            <span class="nav-badge" id="tab-skills-count" hidden>0</span>
+          </button>
+        </nav>
+      </div>
+
+      <div class="sidebar-section sidebar-active-board-section" id="sidebar-active-board-section">
+        <div class="sidebar-section-head">
+          <span class="sidebar-section-label">Board Aktif</span>
+          <button
+            type="button"
+            class="icon-mini-btn"
+            id="btn-sidebar-board-search"
+            aria-label="Cari board (Ctrl+K)"
+            title="Cari board (Ctrl+K)"
+          >
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+              <circle cx="8.75" cy="8.75" r="5" />
+              <path d="M12.5 12.5l4.25 4.25" />
+            </svg>
+          </button>
+        </div>
+        <button
+          type="button"
+          class="sidebar-active-card"
+          id="sidebar-active-board-card"
+          aria-label="Buka halaman Project dan Board"
+          title="Klik untuk membuka Project & Board (Ctrl+K untuk cari cepat)"
+        >
+          <span class="sidebar-active-project" id="sidebar-active-project">Tanpa project</span>
+          <span class="sidebar-active-name" id="sidebar-active-name">Main Board</span>
+          <span class="sidebar-active-meta">
+            <span class="sidebar-active-count" id="sidebar-active-count">0 task</span>
+            <span class="kbd-hint">Ctrl+K</span>
+          </span>
+        </button>
+      </div>
+
+      <div class="sidebar-bottom">
+        <div class="sidebar-live-block" id="sidebar-live-block">
+          <div class="sidebar-section-label sidebar-live-label">Status Hidup</div>
+          <div class="sidebar-status" id="header-status" aria-live="polite">
+            <span class="status-dot" id="header-dot" data-state="connecting"></span>
+            <span class="sidebar-status-text" id="header-status-label">Menghubungkan...</span>
+            <span class="sidebar-uptime" id="sidebar-uptime" hidden></span>
+          </div>
+
+          <div class="sidebar-quota" id="sidebar-quota-block">
+            <div class="sidebar-quota-head">
+              <span class="sidebar-quota-title">Kuota AGY</span>
+              <div class="sidebar-quota-head-right">
+                <span class="chip" id="sidebar-quota-chip">Manual</span>
+                <button
+                  type="button"
+                  class="icon-mini-btn"
+                  id="btn-sidebar-quota-refresh"
+                  aria-label="Segarkan kuota AGY"
+                  title="Segarkan kuota AGY"
+                >
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M16.25 10a6.25 6.25 0 1 1-1.83-4.42" />
+                    <path d="M16.25 3.75v4h-4" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+            <div class="sidebar-quota-bars" id="sidebar-quota-bars"></div>
+            <div class="sidebar-exec-row" id="sidebar-active-exec" hidden></div>
+          </div>
+
+          <div class="sidebar-gemini-quota" id="sidebar-gemini-quota">
+            <div class="sidebar-quota-head">
+              <span class="sidebar-quota-title">Gemini Web</span>
+              <span class="chip" id="sidebar-gemini-chip">Manual</span>
+            </div>
+            <div class="sidebar-gemini-line" id="sidebar-gemini-line">Belum diisi</div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          role="tab"
+          id="tab-settings"
+          class="nav-item"
+          aria-selected="false"
+          aria-controls="panel-settings"
+          data-tab="settings"
+          data-page-title="Pengaturan"
+          title="Pengaturan"
+        >
+          <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M3.25 5.5h3M9.75 5.5h7" />
+            <circle cx="8" cy="5.5" r="1.75" />
+            <path d="M3.25 10h7.5M14.25 10h2.5" />
+            <circle cx="12.5" cy="10" r="1.75" />
+            <path d="M3.25 14.5h2.5M9.25 14.5h7.5" />
+            <circle cx="7.5" cy="14.5" r="1.75" />
+          </svg>
+          <span class="nav-label">Pengaturan</span>
+        </button>
+
+        <button
+          type="button"
+          class="nav-item nav-action"
+          id="btn-theme"
+          aria-label="Ganti ke mode gelap"
+          aria-pressed="false"
+          title="Ganti tema"
+        >
+          <svg class="ico ico-sun" viewBox="0 0 20 20" aria-hidden="true">
+            <circle cx="10" cy="10" r="3.25" />
+            <path d="M10 2.5v2M10 15.5v2M2.5 10h2M15.5 10h2M4.7 4.7l1.4 1.4M13.9 13.9l1.4 1.4M15.3 4.7l-1.4 1.4M6.1 13.9l-1.4 1.4" />
+          </svg>
+          <svg class="ico ico-moon" viewBox="0 0 20 20" aria-hidden="true">
+            <path d="M15.5 12.6A6.5 6.5 0 0 1 7.4 4.5a6.5 6.5 0 1 0 8.1 8.1Z" />
+          </svg>
+          <span class="nav-label" id="theme-label">Mode Gelap</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace Canvas -->
+    <div class="workspace">
+      <header class="page-header">
+        <div class="page-header-left">
+          <h1 class="page-title" id="page-title">Koneksi</h1>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn btn-toolbar" id="btn-probe">
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M2.75 10h3.25l2-5 3 10 2-5h4.25" />
+            </svg>
+            <span>Tes Koneksi</span>
+          </button>
+          <button type="button" class="btn btn-toolbar" id="btn-restart-tunnel">
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+              <path d="M16.25 10a6.25 6.25 0 1 1-1.83-4.42" />
+              <path d="M16.25 3.75v4h-4" />
+            </svg>
+            <span>Restart Tunnel</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="canvas" id="main-canvas">
+        <!-- VIEW 1: KONEKSI -->
+        <section
+          id="panel-connect"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-connect"
+        >
+          <div class="alert-banner" id="tunnel-error-banner" role="alert" hidden>
+            <div class="alert-body">
+              <strong>Tunnel tidak aktif</strong>
+              <p id="tunnel-error-text"></p>
+            </div>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-error-retry">
+              Coba Lagi
+            </button>
+          </div>
+
+          <!-- Band 1: Live Telemetry Strip (100% Real Data from /api/state & /api/probe) -->
+          <div class="telemetry-strip" aria-label="Ringkasan status koneksi">
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Tunnel HTTPS</span>
+                <span class="chip" id="metric-protocol-chip">HTTP/2</span>
+              </div>
+              <div class="metric-value" id="metric-tunnel-value">Menghubungkan</div>
+              <div class="metric-sub" id="metric-tunnel-sub">Quick Tunnel</div>
+            </article>
+
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Server Lokal</span>
+                <span class="chip" data-tone="ok" id="metric-server-chip">Aktif</span>
+              </div>
+              <div class="metric-value metric-mono" id="metric-port-value">:8765</div>
+              <div class="metric-sub" id="metric-uptime-sub">127.0.0.1</div>
+            </article>
+
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Antigravity</span>
+                <span class="chip" id="metric-agy-chip">Memeriksa</span>
+              </div>
+              <div class="metric-value" id="metric-agy-value">Memeriksa</div>
+              <div class="metric-sub">Config gemini-agy-hub</div>
+            </article>
+
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Tes Koneksi</span>
+                <span class="chip" id="metric-probe-chip">Siap uji</span>
+              </div>
+              <div class="metric-value" id="metric-probe-value">Belum diuji</div>
+              <div class="metric-sub" id="metric-probe-sub">Klik Tes Koneksi di atas</div>
+            </article>
+          </div>
+
+          <!-- Band 2: Visual Connection Architecture Strip -->
+          <section class="card arch-card" aria-label="Arsitektur jembatan MCP">
+            <div class="arch-flow">
+              <div class="arch-node" id="arch-node-gemini" data-state="connecting">
+                <div class="arch-icon-box">
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+                    <circle cx="10" cy="10" r="6.75" />
+                    <path d="M3.5 10h13" />
+                    <path d="M10 3.25a10 10 0 0 1 0 13.5" />
+                    <path d="M10 3.25a10 10 0 0 0 0 13.5" />
+                  </svg>
+                </div>
+                <div class="arch-node-meta">
+                  <div class="arch-node-title">Gemini</div>
+                  <div class="arch-node-sub">Web, Desktop, HP</div>
+                </div>
+              </div>
+
+              <div class="arch-link" id="arch-link-remote" data-state="connecting" aria-hidden="true">
+                <span class="arch-link-label" id="arch-remote-label">HTTPS (HTTP/2)</span>
+                <svg class="arch-svg arch-svg-h" viewBox="0 0 84 18">
+                  <line class="arch-line-out" x1="2" y1="5.5" x2="78" y2="5.5" />
+                  <polyline class="arch-head-out" points="73.5,2 79,5.5 73.5,9" />
+                  <line class="arch-line-in" x1="6" y1="12.5" x2="82" y2="12.5" />
+                  <polyline class="arch-head-in" points="10.5,9 5,12.5 10.5,16" />
+                </svg>
+                <svg class="arch-svg arch-svg-v" viewBox="0 0 18 32">
+                  <line class="arch-line-out" x1="5.5" y1="2" x2="5.5" y2="28" />
+                  <polyline class="arch-head-out" points="2,24 5.5,29 9,24" />
+                  <line class="arch-line-in" x1="12.5" y1="4" x2="12.5" y2="30" />
+                  <polyline class="arch-head-in" points="9,8 12.5,3 16,8" />
+                </svg>
+              </div>
+
+              <div class="arch-node arch-node-hub" id="arch-node-relay" data-state="connected">
+                <div class="arch-hub-mark">
+                  <img src="/assets/relay.svg" alt="" width="24" height="24" />
+                </div>
+                <div class="arch-node-meta">
+                  <div class="arch-node-title">RelaySwitcher</div>
+                  <div class="arch-node-sub mono-inline" id="arch-relay-port">Lokal :8765</div>
+                </div>
+              </div>
+
+              <div class="arch-link" id="arch-link-local" data-state="connecting" aria-hidden="true">
+                <span class="arch-link-label" id="arch-local-label">Local MCP</span>
+                <svg class="arch-svg arch-svg-h" viewBox="0 0 84 18">
+                  <line class="arch-line-out" x1="2" y1="5.5" x2="78" y2="5.5" />
+                  <polyline class="arch-head-out" points="73.5,2 79,5.5 73.5,9" />
+                  <line class="arch-line-in" x1="6" y1="12.5" x2="82" y2="12.5" />
+                  <polyline class="arch-head-in" points="10.5,9 5,12.5 10.5,16" />
+                </svg>
+                <svg class="arch-svg arch-svg-v" viewBox="0 0 18 32">
+                  <line class="arch-line-out" x1="5.5" y1="2" x2="5.5" y2="28" />
+                  <polyline class="arch-head-out" points="2,24 5.5,29 9,24" />
+                  <line class="arch-line-in" x1="12.5" y1="4" x2="12.5" y2="30" />
+                  <polyline class="arch-head-in" points="9,8 12.5,3 16,8" />
+                </svg>
+              </div>
+
+              <div class="arch-node" id="arch-node-agy" data-state="connecting">
+                <div class="arch-icon-box">
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+                    <rect x="2.75" y="3.5" width="14.5" height="10" rx="1.75" />
+                    <path d="M7 16.5h6" />
+                    <path d="M10 13.5v3" />
+                  </svg>
+                </div>
+                <div class="arch-node-meta">
+                  <div class="arch-node-title">Antigravity Desktop</div>
+                  <div class="arch-node-sub" id="arch-agy-sub">Memeriksa...</div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Band 3: Primary Focal Endpoint Panel (Gemini) -->
+          <article class="card card-focal" aria-labelledby="heading-gemini">
+            <div class="card-head">
+              <div class="card-head-text">
+                <h2 id="heading-gemini" class="card-title">Gemini (Web, Desktop, dan HP)</h2>
+                <p class="card-desc">
+                  Buka <strong>Konektor &gt; Kustom</strong> di Gemini, lalu tempel URL MCP terenkripsi di bawah ini.
+                </p>
+              </div>
+              <span class="state-tag" id="gemini-mode-tag">Quick Tunnel</span>
+            </div>
+
+            <div class="endpoint-row">
+              <div class="skeleton-bar" id="gemini-url-skeleton" aria-label="Memuat URL HTTPS Gemini"></div>
+              <div class="code-field" id="gemini-url-box" hidden>
+                <code id="gemini-url-value" class="mono-url" tabindex="0"></code>
+              </div>
+              <button type="button" class="btn btn-primary" id="btn-copy-gemini" disabled>
+                <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+                  <rect x="7" y="7" width="9.5" height="9.5" rx="1.75" />
+                  <path d="M13 7V5.25A1.75 1.75 0 0 0 11.25 3.5h-6A1.75 1.75 0 0 0 3.5 5.25v6A1.75 1.75 0 0 0 5.25 13H7" />
+                </svg>
+                <span id="btn-copy-gemini-label">Salin URL Gemini</span>
+              </button>
+            </div>
+
+            <div class="disclosure-row">
+              <button
+                type="button"
+                class="link-btn"
+                id="btn-toggle-bearer"
+                aria-expanded="false"
+                aria-controls="bearer-drawer"
+              >
+                Gunakan Bearer Token terpisah (Setelan tambahan)
+              </button>
+              <div class="disclosure-right">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-gem-prompt">
+                  Salin Instruksi Gem Orkestrator
+                </button>
+                <button type="button" class="link-btn link-muted" id="btn-regen-token">
+                  Ganti Token Keamanan
+                </button>
+              </div>
+            </div>
+
+            <div id="bearer-drawer" class="sub-drawer" hidden>
+              <div class="sub-field">
+                <label class="field-label" for="gemini-base-url">URL Server MCP (tanpa query token)</label>
+                <div class="inline-copy">
+                  <input id="gemini-base-url" type="text" class="mono-input" readonly value="" placeholder="Menunggu tunnel..." />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-base-url">Salin</button>
+                </div>
+              </div>
+              <div class="sub-field">
+                <label class="field-label" for="gemini-bearer-token">Header Authorization (Bearer Token)</label>
+                <div class="inline-copy">
+                  <input id="gemini-bearer-token" type="text" class="mono-input" readonly value="" />
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-bearer">Salin</button>
+                </div>
+              </div>
+            </div>
+          </article>
+
+          <!-- Band 4: Balanced Antigravity Utility Panel -->
+          <article class="card agy-panel" aria-labelledby="heading-agy">
+            <div class="agy-panel-body">
+              <div class="agy-info">
+                <div class="agy-title-row">
+                  <h2 id="heading-agy" class="card-title">Antigravity Desktop</h2>
+                  <span class="state-tag" id="agy-install-tag">Memeriksa...</span>
+                </div>
+                <p class="card-desc">
+                  Terhubung langsung ke server lokal tanpa token. Pastikan <code>gemini-agy-hub</code> berstatus <strong>Allow</strong> di MCP Tools.
+                </p>
+              </div>
+
+              <div class="agy-controls">
+                <div class="code-field code-field-inline">
+                  <code id="agy-url-value" class="mono-url" tabindex="0">http://127.0.0.1:8765/mcp</code>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn btn-primary-soft btn-sm" id="btn-install-agy">
+                    Pasang ke Antigravity
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-agy">
+                    Salin URL Lokal
+                  </button>
+                  <button type="button" class="link-btn link-danger" id="btn-uninstall-agy" hidden>
+                    Lepas
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Auto-Dispatch Bridge Status Row -->
+            <div class="agy-bridge-row" id="agy-bridge-row">
+              <div class="agy-bridge-info">
+                <div class="agy-title-row">
+                  <span class="agy-bridge-title">Auto-Dispatch Bridge</span>
+                  <span class="state-tag" id="agy-bridge-tag">Memeriksa...</span>
+                </div>
+                <p class="agy-bridge-desc" id="agy-bridge-desc">
+                  Memungkinkan RelaySwitcher membuka percakapan baru otomatis di Antigravity Desktop saat task dijalankan.
+                </p>
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-install-bridge">
+                  Pasang Hook Otomatis
+                </button>
+              </div>
+            </div>
+          </article>
+
+          <p class="tray-footnote">
+            Menutup jendela ini menyembunyikan RelaySwitcher ke <strong>System Tray</strong> agar koneksi Gemini dan Antigravity tetap aktif di latar belakang.
+          </p>
+        </section>
+
+        <!-- VIEW 1B: PROJECT & BOARD (Spacious Full-Page Directory) -->
+        <section
+          id="panel-projects"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-projects"
+          hidden
+        >
+          <div class="telemetry-strip" aria-label="Ringkasan Project dan Board">
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Total Project</span>
+                <span class="chip" data-tone="accent">Aktif</span>
+              </div>
+              <div class="metric-value metric-mono" id="proj-metric-projects">0</div>
+              <div class="metric-sub">Grup lintas board</div>
+            </article>
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Board Aktif</span>
+                <span class="chip" data-tone="ok">Siap</span>
+              </div>
+              <div class="metric-value metric-mono" id="proj-metric-boards">0</div>
+              <div class="metric-sub" id="proj-metric-pinned">0 dipin</div>
+            </article>
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Task Berjalan</span>
+                <span class="chip" data-tone="warn">In Progress</span>
+              </div>
+              <div class="metric-value metric-mono" id="proj-metric-running">0</div>
+              <div class="metric-sub" id="proj-metric-tasks">0 total task</div>
+            </article>
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Board Arsip</span>
+                <span class="chip">Arsip</span>
+              </div>
+              <div class="metric-value metric-mono" id="proj-metric-archived">0</div>
+              <div class="metric-sub">Tersimpan aman</div>
+            </article>
+          </div>
+
+          <div class="card projects-toolbar-card">
+            <div class="projects-toolbar">
+              <div class="projects-toolbar-left">
+                <input
+                  id="projects-search"
+                  type="search"
+                  class="text-input projects-search-input"
+                  placeholder="Cari project, board, fase, atau goal..."
+                  aria-label="Cari project atau board"
+                />
+                <div class="segmented-control" role="group" aria-label="Filter status board">
+                  <button type="button" class="proj-filter-btn is-selected" data-proj-filter="active" aria-pressed="true">Aktif</button>
+                  <button type="button" class="proj-filter-btn" data-proj-filter="pinned" aria-pressed="false">Dipin</button>
+                  <button type="button" class="proj-filter-btn" data-proj-filter="archived" aria-pressed="false">Arsip</button>
+                  <button type="button" class="proj-filter-btn" data-proj-filter="all" aria-pressed="false">Semua</button>
+                </div>
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-projects-new-project">
+                  + Project Baru
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-projects-new-board">
+                  + Board Baru
+                </button>
+              </div>
+            </div>
+            <p class="card-desc">
+              Kelola seluruh Project dan Board dengan ruang lega dan judul penuh. Klik kanan pada kartu project atau board untuk aksi cepat.
+            </p>
+          </div>
+
+          <div id="projects-directory" class="projects-directory" aria-live="polite"></div>
+        </section>
+
+        <!-- VIEW 2: TASK BOARD (Kanban + TaskFlow + Obsidian Notes) -->
+        <section
+          id="panel-tasks"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-tasks"
+          hidden
+        >
+          <!-- Board Header & Actions -->
+          <div class="board-header-card card">
+            <div class="board-header-top">
+              <div class="board-selector-group">
+                <button
+                  type="button"
+                  class="board-picker-trigger"
+                  id="btn-board-picker"
+                  aria-haspopup="dialog"
+                  aria-expanded="false"
+                  aria-controls="board-picker-dialog"
+                  title="Cari dan kelola semua board (Ctrl+K)"
+                >
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+                    <rect x="2.75" y="3.25" width="14.5" height="13.5" rx="2" />
+                    <path d="M2.75 7.75h14.5" />
+                    <path d="M8.5 7.75v9" />
+                  </svg>
+                  <span class="board-picker-name" id="board-picker-name">Main Board</span>
+                  <span class="board-tab-count" id="board-picker-count">0</span>
+                  <span class="kbd-hint">Ctrl+K</span>
+                  <svg class="ico ico-chevron" viewBox="0 0 20 20" aria-hidden="true">
+                    <polyline points="6,8 10,12 14,8" />
+                  </svg>
+                </button>
+                <div class="board-tabs-strip" id="board-tabs" role="tablist" aria-label="Board cepat"></div>
+                <label class="sr-only" for="board-select">Pilih Board</label>
+                <select id="board-select" class="select-input board-select sr-only" aria-label="Pilih Board" tabindex="-1"></select>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-new-board" aria-expanded="false" aria-controls="form-new-board">
+                  + Board
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-edit-board" aria-expanded="false" aria-controls="form-edit-board" title="Ubah nama, goal, atau eksekutor default board aktif">
+                  Edit Board
+                </button>
+              </div>
+
+              <div class="board-header-actions">
+                <span class="ws-pill" id="ws-status-pill" data-state="connecting" title="Status sinkronisasi real-time WebSocket">
+                  <span class="ws-dot"></span>
+                  <span id="ws-status-label">Sync</span>
+                </span>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-export-obsidian">
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M10 3.25v9" />
+                    <polyline points="6.75,9 10,12.25 13.25,9" />
+                    <path d="M4 13.75v1.75A1.5 1.5 0 0 0 5.5 17h9a1.5 1.5 0 0 0 1.5-1.5v-1.75" />
+                  </svg>
+                  <span>Export Obsidian (.md)</span>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-tasks" title="Muat ulang board">
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M16.25 10a6.25 6.25 0 1 1-1.83-4.42" />
+                    <path d="M16.25 3.75v4h-4" />
+                  </svg>
+                  <span>Muat Ulang</span>
+                </button>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-toggle-new-task" aria-expanded="false" aria-controls="form-new-task">
+                  + Task
+                </button>
+              </div>
+            </div>
+
+            <!-- Active Project Scope Banner (shown when viewing all tasks in a Project) -->
+            <div class="project-scope-banner" id="project-scope-banner" hidden>
+              <span class="project-scope-text" id="project-scope-text">Menampilkan semua task dalam project</span>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-exit-project-scope">
+                Kembali ke Board Tunggal
+              </button>
+            </div>
+
+            <!-- Goal & Story Points Progress Bar -->
+            <div class="goal-bar" id="board-goal-bar">
+              <div class="goal-text-wrap">
+                <span class="goal-label">Goal</span>
+                <p class="goal-text" id="board-goal-text">Memuat board...</p>
+              </div>
+              <div class="goal-progress-wrap">
+                <div class="goal-stats">
+                  <span class="goal-sp" id="board-sp-text">0 / 0 SP selesai</span>
+                  <span class="goal-count" id="board-task-count">0 task</span>
+                </div>
+                <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="board-sp-track" aria-label="Progres Story Points">
+                  <div class="progress-fill" id="board-sp-fill" style="width: 0%;"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Per-Role Ownership & Accountability Strip -->
+            <div class="role-ownership-strip" id="board-role-strip" aria-label="Tanggung jawab per role" hidden></div>
+
+            <!-- Inline + Board Creator Form -->
+            <form id="form-new-board" class="inline-panel-form" hidden>
+              <div class="inline-form-head">
+                <h2 class="inline-form-title">Buat Board Baru</h2>
+                <button type="button" class="icon-close-btn" id="btn-cancel-board" aria-label="Tutup form board">
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+                </button>
+              </div>
+              <div class="form-grid-3">
+                <div class="sub-field">
+                  <label class="field-label" for="new-board-name">Nama Board</label>
+                  <input id="new-board-name" type="text" class="text-input" placeholder="Contoh: Sprint Autentikasi" required />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-board-project">Project (opsional)</label>
+                  <select id="new-board-project" class="select-input">
+                    <option value="">Tanpa project</option>
+                    <option value="__new__">+ Project baru...</option>
+                  </select>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-board-phase">Label Phase (opsional)</label>
+                  <input id="new-board-phase" type="text" class="text-input" placeholder="Contoh: Phase 2 - Auth" maxlength="100" />
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="sub-field" id="new-board-new-project-wrap" hidden>
+                  <label class="field-label" for="new-board-new-project">Nama Project Baru</label>
+                  <input id="new-board-new-project" type="text" class="text-input" placeholder="Contoh: ERP Apps" maxlength="200" />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-board-goal">Project Goal</label>
+                  <input id="new-board-goal" type="text" class="text-input" placeholder="Target utama board ini" />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-board-wip">WIP Limit (In Progress)</label>
+                  <input id="new-board-wip" type="number" class="text-input mono-input" min="1" max="20" value="3" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-board">Buat Board</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-board-2">Batal</button>
+              </div>
+            </form>
+
+            <!-- Inline Edit Board Form -->
+            <form id="form-edit-board" class="inline-panel-form" hidden>
+              <div class="inline-form-head">
+                <h2 class="inline-form-title">Edit Board Aktif</h2>
+                <button type="button" class="icon-close-btn" id="btn-cancel-edit-board" aria-label="Tutup form edit board">
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+                </button>
+              </div>
+              <div class="form-grid-3">
+                <div class="sub-field">
+                  <label class="field-label" for="edit-board-name">Nama Board</label>
+                  <input id="edit-board-name" type="text" class="text-input" placeholder="Nama proyek / board" required />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="edit-board-project">Project</label>
+                  <select id="edit-board-project" class="select-input">
+                    <option value="">Tanpa project</option>
+                    <option value="__new__">+ Project baru...</option>
+                  </select>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="edit-board-phase">Label Phase</label>
+                  <input id="edit-board-phase" type="text" class="text-input" placeholder="Contoh: Phase 1 - Riset" maxlength="100" />
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="sub-field" id="edit-board-new-project-wrap" hidden>
+                  <label class="field-label" for="edit-board-new-project">Nama Project Baru</label>
+                  <input id="edit-board-new-project" type="text" class="text-input" placeholder="Contoh: ERP Apps" maxlength="200" />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="edit-board-goal">Project Goal</label>
+                  <input id="edit-board-goal" type="text" class="text-input" placeholder="Target utama board ini" />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="edit-board-agy-project">Antigravity Project</label>
+                  <select id="edit-board-agy-project" class="select-input">
+                    <option value="">Default (Conversations)</option>
+                  </select>
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="sub-field">
+                  <label class="field-label" for="edit-board-executor">Eksekutor Board (opsional)</label>
+                  <select id="edit-board-executor" class="select-input">
+                    <option value="auto">Ikuti Pengaturan Global</option>
+                    <option value="antigravity">Antigravity Desktop</option>
+                    <option value="gemini">Gemini (mandiri)</option>
+                    <option value="opencode">OpenCode CLI (Recommended)</option>
+                  </select>
+                </div>
+                <div class="sub-field form-span-2">
+                  <label class="field-label" for="edit-board-workspace">Workspace Path (diizinkan untuk Gemini &amp; OpenCode)</label>
+                  <input id="edit-board-workspace" type="text" class="text-input mono-input" placeholder="Contoh: D:\Projects\my-app" />
+                </div>
+              </div>
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-edit-board">Simpan Perubahan</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-edit-board-2">Batal</button>
+              </div>
+            </form>
+
+            <!-- Inline + Task Creator Form -->
+            <form id="form-new-task" class="inline-panel-form" hidden>
+              <div class="inline-form-head">
+                <h2 class="inline-form-title">Tambah Task Baru</h2>
+                <button type="button" class="icon-close-btn" id="btn-cancel-task" aria-label="Tutup form task">
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+                </button>
+              </div>
+              <div class="form-grid-main">
+                <div class="sub-field form-span-2">
+                  <label class="field-label" for="new-task-title">Judul Task</label>
+                  <input id="new-task-title" type="text" class="text-input" placeholder="Ringkas dan spesifik" required />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-task-feature">Feature / Epic</label>
+                  <input id="new-task-feature" type="text" class="text-input" placeholder="Contoh: Auth, API, UI" />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-task-sp">Story Points</label>
+                  <input id="new-task-sp" type="number" class="text-input mono-input" min="0" max="21" value="1" />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-task-priority">Prioritas</label>
+                  <select id="new-task-priority" class="select-input">
+                    <option value="critical">Critical</option>
+                    <option value="high">High</option>
+                    <option value="normal" selected>Normal</option>
+                    <option value="low">Low</option>
+                  </select>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-task-agent">Role Spesialis</label>
+                  <select id="new-task-agent" class="select-input">
+                    <option value="">Otomatis / Umum</option>
+                  </select>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-task-column">Kolom Awal</label>
+                  <select id="new-task-column" class="select-input">
+                    <option value="backlog">Backlog</option>
+                    <option value="planned" selected>Planned</option>
+                    <option value="in_progress">In Progress</option>
+                    <option value="review">Review</option>
+                    <option value="done">Done</option>
+                  </select>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-task-executor">Eksekutor</label>
+                  <select id="new-task-executor" class="select-input">
+                    <option value="auto" selected>Auto (AGY lalu Gemini)</option>
+                    <option value="antigravity">Antigravity Desktop</option>
+                    <option value="gemini">Gemini (mandiri)</option>
+                    <option value="opencode">OpenCode CLI (Recommended)</option>
+                  </select>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-task-model">Model</label>
+                  <select id="new-task-model" class="select-input">
+                    <option value="">Otomatis (default)</option>
+                  </select>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="new-task-thinking">Thinking Level</label>
+                  <select id="new-task-thinking" class="select-input">
+                    <option value="">Otomatis</option>
+                    <option value="low">low</option>
+                    <option value="medium">medium</option>
+                    <option value="high">high</option>
+                    <option value="xhigh">xhigh</option>
+                  </select>
+                </div>
+                <div class="sub-field form-span-2">
+                  <label class="field-label" for="new-task-subtasks">Initial Subtasks (satu per baris)</label>
+                  <textarea id="new-task-subtasks" class="text-input mono-textarea" rows="3" placeholder="Baca spesifikasi&#10;Implementasi fitur&#10;Jalankan pengujian"></textarea>
+                </div>
+                <div class="sub-field form-span-2">
+                  <label class="field-label" for="new-task-instructions">Instruksi</label>
+                  <textarea id="new-task-instructions" class="text-input" rows="3" placeholder="Detail pekerjaan untuk Antigravity atau Gemini"></textarea>
+                </div>
+              </div>
+              <div class="form-footer-row">
+                <label class="checkbox-label">
+                  <input type="checkbox" id="new-task-autodispatch" />
+                  <span>Auto-Dispatch langsung ke Antigravity Desktop</span>
+                </label>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary btn-sm" id="btn-submit-task">Buat Task</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-task-2">Batal</button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <!-- Compact Filter & View Toolbar -->
+          <div class="board-toolbar">
+            <div class="filter-group">
+              <div class="segmented-control" role="group" aria-label="Filter prioritas">
+                <button type="button" class="filter-btn is-selected" data-priority="all">Semua</button>
+                <button type="button" class="filter-btn" data-priority="critical">Critical</button>
+                <button type="button" class="filter-btn" data-priority="high">High</button>
+                <button type="button" class="filter-btn" data-priority="normal">Normal</button>
+                <button type="button" class="filter-btn" data-priority="low">Low</button>
+              </div>
+              <select id="filter-feature" class="select-input select-compact" aria-label="Filter feature">
+                <option value="">Semua Feature</option>
+              </select>
+              <select id="filter-role" class="select-input select-compact" aria-label="Filter role spesialis">
+                <option value="">Semua Role</option>
+              </select>
+              <input id="filter-search" type="search" class="text-input filter-search-input" placeholder="Cari tiket..." aria-label="Cari tiket berdasarkan judul atau ID" />
+            </div>
+
+            <div class="toolbar-right-group">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-density" aria-pressed="false" title="Aktifkan mode kartu padat untuk banyak tiket">
+                Padat
+              </button>
+              <div class="segmented-control" role="group" aria-label="Mode tampilan">
+                <button type="button" class="view-btn is-selected" data-view="kanban" aria-pressed="true">Kanban</button>
+                <button type="button" class="view-btn" data-view="roles" aria-pressed="false">Per Role</button>
+                <button type="button" class="view-btn" data-view="list" aria-pressed="false">Daftar</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="tasks-loading" class="card" hidden>
+            <div class="skeleton-bar"></div>
+            <div class="skeleton-bar skeleton-short"></div>
+          </div>
+
+          <div id="tasks-empty" class="card empty-card" hidden>
+            <h2 class="empty-title" id="tasks-empty-title">Belum ada task di board ini</h2>
+            <p class="empty-desc" id="tasks-empty-desc">
+              Buat task pertama langsung di sini atau kirim perintah dari Gemini lewat RelaySwitcher.
+            </p>
+            <div class="empty-actions">
+              <button type="button" class="btn btn-primary btn-sm" id="btn-empty-create-task">
+                + Buat Task Pertama
+              </button>
+            </div>
+            <div class="prompt-sample">
+              <code id="sample-prompt-text">Buat task di gemini-agy-hub: periksa struktur proyek saya dan laporkan ringkasan file utamanya.</code>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-sample-prompt">
+                Salin Contoh Prompt
+              </button>
+            </div>
+          </div>
+
+          <div id="tasks-no-match" class="card empty-card" hidden>
+            <h2 class="empty-title">Tidak ada task yang cocok</h2>
+            <p class="empty-desc" id="tasks-no-match-desc">
+              Coba longgarkan filter atau reset untuk menampilkan semua task di board ini.
+            </p>
+            <div class="empty-actions">
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-reset-filters">
+                Reset Filter
+              </button>
+            </div>
+          </div>
+
+          <!-- 5-Column Kanban Board View -->
+          <div id="kanban-view" class="kanban-scroll" aria-label="Papan Kanban 5 kolom">
+            <div id="kanban-board" class="kanban-board"></div>
+          </div>
+
+          <!-- Per-Role Ownership View -->
+          <div id="roles-view" class="roles-board" aria-label="Tampilan tanggung jawab per role" hidden></div>
+
+          <!-- List View -->
+          <div id="tasks-list" class="tasks-list" aria-live="polite" hidden></div>
+        </section>
+
+        <!-- VIEW 2B: OPENCODE LIVE SESSIONS & FALLBACK -->
+        <section
+          id="panel-opencode"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-opencode"
+          hidden
+        >
+          <div class="telemetry-strip" aria-label="Ringkasan sesi OpenCode">
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Sesi Aktif</span>
+                <span class="chip" id="oc-chip-active" data-tone="ok">Siap</span>
+              </div>
+              <div class="metric-value metric-mono" id="oc-metric-active">0</div>
+              <div class="metric-sub">Sedang berjalan</div>
+            </article>
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Riwayat Sesi</span>
+                <span class="chip">Tercatat</span>
+              </div>
+              <div class="metric-value metric-mono" id="oc-metric-total">0</div>
+              <div class="metric-sub" id="oc-metric-done">0 selesai</div>
+            </article>
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Rate Limit (429)</span>
+                <span class="chip" id="oc-chip-ratelimit">Aman</span>
+              </div>
+              <div class="metric-value metric-mono" id="oc-metric-ratelimit">0</div>
+              <div class="metric-sub">Terdeteksi di log</div>
+            </article>
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Model Tersedia</span>
+                <span class="chip" data-tone="accent">Fallback</span>
+              </div>
+              <div class="metric-value metric-mono" id="oc-metric-models">0</div>
+              <div class="metric-sub" id="oc-metric-cooldown">0 cooldown</div>
+            </article>
+          </div>
+
+          <div class="oc-policy-note" role="note">
+            <strong>Kebijakan Failover Sah (Tanpa Rotasi IP / WARP):</strong>
+            RelaySwitcher tidak menggunakan rotasi IP, WARP, atau bypass rate limit. Saat OpenCode terkena HTTP 429 atau kuota habis, model tersebut masuk masa cooldown lalu RelaySwitcher otomatis mencoba model free-tier terbaik berikutnya pada rantai fallback atau berpindah ke Antigravity / Gemini.
+          </div>
+
+          <article class="card" aria-labelledby="heading-oc-sessions">
+            <div class="card-head">
+              <div class="card-head-text">
+                <h2 id="heading-oc-sessions" class="card-title">Sesi OpenCode Aktif &amp; Terbaru</h2>
+                <p class="card-desc" id="oc-sessions-subtitle">Memantau PID, agen, model, durasi, kode keluar, serta status rate limit secara read-only.</p>
+              </div>
+              <div class="action-row">
+                <div class="segmented-control" role="group" aria-label="Filter sesi OpenCode">
+                  <button type="button" class="oc-filter-btn is-selected" data-oc-filter="all" aria-pressed="true">Semua</button>
+                  <button type="button" class="oc-filter-btn" data-oc-filter="running" aria-pressed="false">Aktif</button>
+                  <button type="button" class="oc-filter-btn" data-oc-filter="rate_limited" aria-pressed="false">Rate Limit</button>
+                  <button type="button" class="oc-filter-btn" data-oc-filter="finished" aria-pressed="false">Selesai/Gagal</button>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-oc-refresh">
+                  Segarkan
+                </button>
+              </div>
+            </div>
+            <div id="oc-sessions-container" class="oc-sessions-container" aria-live="polite">
+              <p class="log-empty">Memuat sesi OpenCode...</p>
+            </div>
+          </article>
+
+          <article class="card" id="oc-log-card" aria-labelledby="heading-oc-log" hidden>
+            <div class="card-head">
+              <div class="card-head-text">
+                <h2 id="heading-oc-log" class="card-title">Log Sesi <span id="oc-log-task-label" class="mono-inline">#0</span></h2>
+                <p class="card-desc" id="oc-log-meta">Tail read-only (rahasia disensor otomatis).</p>
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-oc-log-refresh">Segarkan Log</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-oc-log-copy">Salin Log</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-oc-log-close">Tutup</button>
+              </div>
+            </div>
+            <pre id="opencode-log-pre" class="oc-log-pre" tabindex="0">Belum ada output log.</pre>
+          </article>
+
+          <article class="card" id="oc-free-models-card" aria-labelledby="heading-oc-free">
+            <div class="card-head">
+              <div class="card-head-text">
+                <div class="log-title-row">
+                  <h2 id="heading-oc-free" class="card-title">Model Free-Tier Teratas (Auto-Sinkron)</h2>
+                  <span class="chip" id="oc-free-source-chip" data-tone="accent">Auto</span>
+                </div>
+                <p class="card-desc">Model gratis OpenCode diperingkatkan otomatis berdasarkan kemampuan Reasoning/Thinking dan ukuran Context Window terbesar. Tanpa model berbayar di pool cadangan.</p>
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-oc-sync-free">Sinkron Ulang</button>
+              </div>
+            </div>
+            <div id="oc-free-summary" class="oc-free-summary" hidden></div>
+            <div id="oc-free-models-list" class="oc-free-grid">
+              <p class="log-empty">Memuat peringkat model free-tier...</p>
+            </div>
+          </article>
+
+          <article class="card" aria-labelledby="heading-oc-models">
+            <div class="card-head">
+              <div class="card-head-text">
+                <h2 id="heading-oc-models" class="card-title">Katalog Model &amp; Status Cooldown</h2>
+                <p class="card-desc">Daftar model OpenCode lokal yang tersedia untuk fallback sah saat rate limit terjadi.</p>
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-oc-models-refresh">Muat Ulang Model</button>
+              </div>
+            </div>
+            <div id="oc-models-list" class="oc-models-grid">
+              <p class="log-empty">Belum ada katalog model OpenCode.</p>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 3: LOG KONEKSI -->
+        <section
+          id="panel-logs"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-logs"
+          hidden
+        >
+          <article class="card card-tunnel-diag" aria-labelledby="heading-tunnel-diag">
+            <div class="card-head">
+              <div class="card-head-text">
+                <div class="log-title-row">
+                  <h2 id="heading-tunnel-diag" class="card-title">Diagnostik Tunnel</h2>
+                  <span class="chip" id="diag-status-chip">Siap</span>
+                </div>
+                <p class="card-desc">Periksa binary cloudflared, versi, resolusi DNS, zombie PID, kategori error, dan rekomendasi perbaikan.</p>
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-diagnose-tunnel">
+                  Diagnostik Tunnel
+                </button>
+              </div>
+            </div>
+            <div id="tunnel-diag-result" class="tunnel-diag-result" hidden></div>
+          </article>
+
+          <article class="card card-logs" aria-labelledby="heading-logs">
+            <div class="card-head card-head-stacked">
+              <div class="card-head-text">
+                <div class="log-title-row">
+                  <h2 id="heading-logs" class="card-title">Log Komunikasi &amp; Tunnel</h2>
+                  <span class="state-tag" id="logs-protocol-tag">HTTP/2</span>
+                </div>
+                <p class="card-desc">Pantau komunikasi Gemini, RelaySwitcher, dan Antigravity (termasuk error &amp; penolakan Evidence Gate) serta status Cloudflare Tunnel.</p>
+              </div>
+              <div class="log-toolbar-row">
+                <div class="segmented-control" role="group" aria-label="Filter log">
+                  <button type="button" class="log-tab-btn is-selected" data-log-tab="mcp" aria-pressed="true">Komunikasi MCP</button>
+                  <button type="button" class="log-tab-btn" data-log-tab="error" aria-pressed="false">Error</button>
+                  <button type="button" class="log-tab-btn" data-log-tab="tunnel" aria-pressed="false">Tunnel</button>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-logs">
+                    Segarkan
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-tunnel">
+                    Hentikan Tunnel
+                  </button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-copy-logs">
+                    Salin Log
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="log-box" id="comm-log-box" tabindex="0" aria-label="Log komunikasi MCP Gemini, RelaySwitcher, dan Antigravity">
+              <p class="log-empty">Belum ada catatan komunikasi MCP.</p>
+            </div>
+            <div class="log-box" id="log-box" tabindex="0" aria-label="Log Cloudflare Tunnel" hidden>
+              <p class="log-empty">Belum ada catatan log.</p>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 3B: SKILL & ROLE CLUSTERS -->
+        <section
+          id="panel-skills"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-skills"
+          hidden
+        >
+          <div class="telemetry-strip" aria-label="Ringkasan skill lokal dan role dinamis">
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Total Skill Lokal</span>
+                <span class="chip" data-tone="ok">Terpasang</span>
+              </div>
+              <div class="metric-value metric-mono" id="skills-metric-total">0</div>
+              <div class="metric-sub" id="skills-metric-roots">Dari folder lokal &amp; plugin</div>
+            </article>
+
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Klaster Kapabilitas</span>
+                <span class="chip" data-tone="accent">Otomatis</span>
+              </div>
+              <div class="metric-value metric-mono" id="skills-metric-clusters">0</div>
+              <div class="metric-sub">Dikelompokkan per domain tugas</div>
+            </article>
+
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Penyedia / Builder</span>
+                <span class="chip">Multi-sumber</span>
+              </div>
+              <div class="metric-value metric-mono" id="skills-metric-providers">0</div>
+              <div class="metric-sub">Plugin, agents, dan builtin AGY</div>
+            </article>
+
+            <article class="metric-tile">
+              <div class="metric-top">
+                <span class="metric-label">Role Tersedia</span>
+                <span class="chip" data-tone="ok">Dinamis</span>
+              </div>
+              <div class="metric-value metric-mono" id="skills-metric-roles">0</div>
+              <div class="metric-sub">Inti + klaster skill + kustom bebas</div>
+            </article>
+          </div>
+
+          <div class="card skills-toolbar-card">
+            <div class="skills-toolbar">
+              <div class="skills-toolbar-left">
+                <input
+                  id="skills-search"
+                  type="search"
+                  class="text-input skills-search-input"
+                  placeholder="Cari skill, klaster, trigger, atau penyedia..."
+                  aria-label="Cari skill lokal"
+                />
+                <select id="skills-provider-filter" class="select-input select-compact" aria-label="Filter penyedia skill">
+                  <option value="">Semua Penyedia</option>
+                </select>
+              </div>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-skills">
+                <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+                  <path d="M16.25 10a6.25 6.25 0 1 1-1.83-4.42" />
+                  <path d="M16.25 3.75v4h-4" />
+                </svg>
+                <span>Pindai Ulang Skill</span>
+              </button>
+            </div>
+            <p class="card-desc" id="skills-meta-desc">
+              Skill dari berbagai penyedia yang menangani domain serupa otomatis dikelompokkan agar Antigravity, OpenCode, dan Gemini MCP dapat memilih role dan skill paling relevan.
+            </p>
+          </div>
+
+          <div class="skills-clusters-grid" id="skills-clusters-grid"></div>
+        </section>
+
+        <!-- VIEW 4: PENGATURAN -->
+        <section
+          id="panel-settings"
+          class="tab-panel"
+          role="tabpanel"
+          aria-labelledby="tab-settings"
+          hidden
+        >
+          <div class="settings-grid">
+            <article class="card settings-span-full" id="card-agy-capabilities" aria-labelledby="heading-agy-cap">
+              <div class="card-head">
+                <div class="card-head-text">
+                  <div class="setting-label-row">
+                    <h2 id="heading-agy-cap" class="card-title">Kuota &amp; Model AGY</h2>
+                    <span class="chip" id="cap-source-chip">Manual</span>
+                  </div>
+                  <p class="card-desc" id="cap-meta-line">
+                    Memantau kuota mingguan dan 5-jam Antigravity CLI serta katalog model secara otomatis.
+                  </p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-refresh-agy-cap">
+                  <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+                    <path d="M16.25 10a6.25 6.25 0 1 1-1.83-4.42" />
+                    <path d="M16.25 3.75v4h-4" />
+                  </svg>
+                  <span id="btn-refresh-agy-cap-label">Segarkan</span>
+                </button>
+              </div>
+
+              <div class="cap-banner" id="cap-banner" hidden></div>
+
+              <div class="cap-quota-groups" id="cap-quota-groups"></div>
+
+              <div class="cap-catalog-section">
+                <div class="cap-catalog-head">
+                  <div class="setting-label-row">
+                    <h3 class="cap-sub-title">Katalog Model</h3>
+                    <span class="chip" id="cap-models-count">0 model</span>
+                    <span class="chip" id="cap-models-source">Fallback</span>
+                  </div>
+                  <input
+                    id="cap-model-search"
+                    type="search"
+                    class="text-input cap-model-search"
+                    placeholder="Cari model atau family..."
+                    aria-label="Cari model AGY"
+                  />
+                </div>
+                <div class="cap-models-list" id="cap-models-list"></div>
+              </div>
+            </article>
+
+            <article class="card settings-span-full" id="card-gemini-quota" aria-labelledby="heading-gemini-quota">
+              <div class="card-head">
+                <div class="card-head-text">
+                  <div class="setting-label-row">
+                    <h2 id="heading-gemini-quota" class="card-title">Quota Gemini (Web / Desktop)</h2>
+                    <span class="chip" id="gem-quota-source-chip">Manual / Estimasi</span>
+                  </div>
+                  <p class="card-desc">
+                    Pelacak terpisah dari kuota Gemini Models pada Antigravity CLI (Live). Aplikasi Gemini Web/Desktop konsumen tidak menyediakan API kuota lokal resmi tanpa cookie scraping, sehingga RelaySwitcher mencatat estimasi jujur dan jadwal reset secara manual atau dari event 429.
+                  </p>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-gem-mark-429">Tandai 429</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-gem-mark-reset">Reset Sekarang</button>
+                </div>
+              </div>
+
+              <div class="gem-quota-compare">
+                <div class="gem-compare-box">
+                  <div class="gem-compare-head">
+                    <span class="setting-label">Gemini Web / Desktop (Pelacak)</span>
+                    <span class="chip" id="gem-quota-tier-chip" data-tone="accent">AI Pro</span>
+                  </div>
+                  <div class="gem-quota-meter-row">
+                    <span class="gem-quota-pct" id="gem-quota-pct-text">Belum diisi</span>
+                    <span class="gem-quota-countdown" id="gem-quota-countdown">Reset belum dijadwalkan</span>
+                  </div>
+                  <div class="progress-track">
+                    <div class="progress-fill" id="gem-quota-bar" style="width: 0%;"></div>
+                  </div>
+                  <div class="gem-compare-meta" id="gem-quota-meta-line">Tanpa cookie scraping atau akses endpoint privat.</div>
+                </div>
+
+                <div class="gem-compare-box">
+                  <div class="gem-compare-head">
+                    <span class="setting-label">AGY Gemini Models (CLI Live)</span>
+                    <span class="chip" id="gem-agy-ref-chip">Membaca...</span>
+                  </div>
+                  <div class="gem-quota-meter-row">
+                    <span class="gem-quota-pct" id="gem-agy-ref-pct">-</span>
+                    <span class="gem-quota-countdown" id="gem-agy-ref-reset">Lihat kartu Kuota &amp; Model AGY</span>
+                  </div>
+                  <div class="progress-track">
+                    <div class="progress-fill" id="gem-agy-ref-bar" style="width: 0%;"></div>
+                  </div>
+                  <div class="gem-compare-meta">Sumber: Antigravity CLI lokal (berbeda dari kuota Gemini Web).</div>
+                </div>
+              </div>
+
+              <form id="form-gemini-quota" class="gem-quota-form" novalidate>
+                <div class="gem-form-grid">
+                  <div class="sub-field">
+                    <label class="field-label" for="gem-input-tier">Paket Akun</label>
+                    <select id="gem-input-tier" class="select-input">
+                      <option value="free">Free</option>
+                      <option value="ai_pro">AI Pro</option>
+                      <option value="ai_ultra">AI Ultra</option>
+                      <option value="workspace">Workspace</option>
+                      <option value="custom">Custom</option>
+                    </select>
+                  </div>
+                  <div class="sub-field">
+                    <label class="field-label" for="gem-input-pct">Sisa Kuota (%)</label>
+                    <input id="gem-input-pct" type="number" class="text-input mono-input" min="0" max="100" placeholder="0 - 100" />
+                  </div>
+                  <div class="sub-field">
+                    <label class="field-label" for="gem-input-prompts">Sisa Prompt (opsional)</label>
+                    <input id="gem-input-prompts" type="number" class="text-input mono-input" min="0" placeholder="Contoh: 40" />
+                  </div>
+                  <div class="sub-field">
+                    <label class="field-label" for="gem-input-reset">Jadwal Reset</label>
+                    <input id="gem-input-reset" type="datetime-local" class="text-input mono-input" />
+                  </div>
+                </div>
+                <div class="gem-form-foot">
+                  <input id="gem-input-note" type="text" class="text-input" maxlength="200" placeholder="Catatan singkat (opsional, contoh: 2.5 Pro limit sampai sore)" />
+                  <button type="submit" class="btn btn-primary btn-sm" id="btn-gem-save">Simpan</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card" aria-labelledby="heading-executor-settings">
+              <div class="setting-label-row">
+                <h2 id="heading-executor-settings" class="card-title">Eksekutor &amp; Routing Model (Global)</h2>
+                <span class="chip" id="quota-status-chip">Kuota OK</span>
+              </div>
+              <p class="card-desc">
+                Tentukan apakah task dijalankan lewat Antigravity Desktop, Gemini mandiri, atau OpenCode CLI (Recommended, hemat token), tanpa memilih manual di tiap tiket.
+              </p>
+              <form id="form-executor-settings" class="stack-form" novalidate>
+                <div class="sub-field">
+                  <label class="field-label" for="settings-executor">Mode Eksekutor Default</label>
+                  <select id="settings-executor" class="select-input">
+                    <option value="auto">Auto (AGY, pindah ke Gemini saat kuota kritis)</option>
+                    <option value="antigravity">Antigravity Desktop</option>
+                    <option value="gemini">Gemini Mandiri (tanpa AGY)</option>
+                    <option value="opencode">OpenCode CLI (Recommended, hemat token)</option>
+                  </select>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <label class="setting-label" for="toggle-auto-model">Routing Model Otomatis</label>
+                    <p class="setting-desc">Pakai flash_lite/flash untuk brief rinci &amp; ringan; pro untuk security, arsitektur, atau critical.</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="toggle-auto-model" checked />
+                    <span class="switch-slider"></span>
+                  </label>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="input-agy-threshold">Batas Pindah Otomatis ke Gemini (%)</label>
+                  <input id="input-agy-threshold" type="number" class="text-input mono-input" min="0" max="50" value="10" />
+                  <p class="setting-desc">
+                    Sisa kuota AGY dibaca otomatis dari CLI pada kartu Kuota &amp; Model AGY di atas; task berpindah ke Gemini saat bucket aktif di bawah batas ini.
+                  </p>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="input-allowed-workspaces">Folder Workspace Diizinkan (satu per baris, untuk Gemini &amp; OpenCode)</label>
+                  <textarea id="input-allowed-workspaces" class="text-input mono-textarea" rows="3" placeholder="D:\Projects\my-app"></textarea>
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="input-opencode-fallback">Rantai Model Fallback OpenCode (maks. 10 model, dipisah koma atau baris)</label>
+                  <textarea id="input-opencode-fallback" class="text-input mono-textarea" rows="2" placeholder="Contoh: opencode/model-a, opencode/model-b"></textarea>
+                  <p class="setting-desc">
+                    Hanya memakai model fallback sah saat HTTP 429 (tanpa rotasi IP atau WARP). Jika semua model OpenCode sedang cooldown, eksekusi beralih ke Antigravity atau Gemini.
+                  </p>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <label class="setting-label" for="toggle-opencode-free-only">Hanya pakai model free-tier</label>
+                    <p class="setting-desc">Batasi pool otomatis OpenCode hanya ke model gratis (auto-ranked menurut Reasoning/Thinking dan Context Window).</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="toggle-opencode-free-only" checked />
+                    <span class="switch-slider"></span>
+                  </label>
+                </div>
+                <div class="setting-row">
+                  <div>
+                    <label class="setting-label" for="toggle-opencode-auto-fallback">Pindah Otomatis ke AGY/Gemini</label>
+                    <p class="setting-desc">Beralih otomatis ke Antigravity atau Gemini saat seluruh model OpenCode sedang cooldown HTTP 429.</p>
+                  </div>
+                  <label class="switch">
+                    <input type="checkbox" id="toggle-opencode-auto-fallback" checked />
+                    <span class="switch-slider"></span>
+                  </label>
+                </div>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary btn-sm" id="btn-save-executor">
+                    Simpan Kebijakan
+                  </button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card" aria-labelledby="heading-app-settings">
+              <h2 id="heading-app-settings" class="card-title">Aplikasi &amp; Startup</h2>
+
+              <div class="setting-row">
+                <div>
+                  <label class="setting-label" for="toggle-startup">Jalankan saat Windows dimulai</label>
+                  <p class="setting-desc">Otomatis aktif di System Tray tanpa membuka jendela terminal.</p>
+                </div>
+                <label class="switch">
+                  <input type="checkbox" id="toggle-startup" />
+                  <span class="switch-slider"></span>
+                </label>
+              </div>
+
+              <div class="setting-row">
+                <div class="setting-col-full">
+                  <div class="setting-label-row">
+                    <span class="setting-label">Binary cloudflared</span>
+                    <span class="chip" id="settings-cloudflared-chip">Memeriksa</span>
+                  </div>
+                  <p class="setting-desc mono-small" id="cloudflared-path-text">Memeriksa...</p>
+                </div>
+              </div>
+
+              <div class="setting-row setting-row-last">
+                <div class="setting-col-full">
+                  <span class="setting-label">Folder Data &amp; Database</span>
+                  <p class="setting-desc mono-small" id="data-dir-text"></p>
+                </div>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-open-folder">
+                  Buka Folder
+                </button>
+              </div>
+            </article>
+
+            <article class="card" aria-labelledby="heading-named-tunnel">
+              <h2 id="heading-named-tunnel" class="card-title">Tunnel Permanen (Opsional)</h2>
+              <p class="card-desc">
+                Kosongkan untuk memakai Quick Tunnel otomatis. Isi jika Anda memakai Cloudflare Named Tunnel agar URL tetap permanen saat restart.
+              </p>
+              <form id="form-named-tunnel" class="stack-form" novalidate>
+                <div class="sub-field">
+                  <label class="field-label" for="input-hostname">Hostname Domain (HTTPS)</label>
+                  <input
+                    id="input-hostname"
+                    type="text"
+                    class="text-input"
+                    placeholder="mcp.domainanda.com"
+                    autocomplete="off"
+                  />
+                </div>
+                <div class="sub-field">
+                  <label class="field-label" for="input-tunnel-token">Cloudflare Tunnel Token</label>
+                  <input
+                    id="input-tunnel-token"
+                    type="password"
+                    class="text-input"
+                    placeholder="Biarkan kosong untuk Quick Tunnel"
+                    autocomplete="off"
+                  />
+                </div>
+                <p class="form-error" id="named-tunnel-error" hidden></p>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary btn-sm" id="btn-save-tunnel">
+                    Simpan &amp; Terapkan
+                  </button>
+                  <button type="button" class="link-btn link-muted" id="btn-clear-named">
+                    Kembali ke Quick Tunnel
+                  </button>
+                </div>
+              </form>
+            </article>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Obsidian-Style Slide-Over Detail Inspector Drawer -->
+  <div class="inspector-backdrop" id="inspector-backdrop" hidden></div>
+  <aside
+    class="inspector-drawer"
+    id="task-inspector"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="inspector-title"
+    hidden
+  >
+    <header class="inspector-header">
+      <div class="inspector-top-row">
+        <span class="inspector-id" id="inspector-id">#0</span>
+        <div class="inspector-top-actions">
+          <label class="sr-only" for="inspector-column-select">Pindah kolom</label>
+          <select id="inspector-column-select" class="select-input select-compact" aria-label="Pindah kolom task">
+            <option value="backlog">Backlog</option>
+            <option value="planned">Planned</option>
+            <option value="in_progress">In Progress</option>
+            <option value="review">Review</option>
+            <option value="done">Done</option>
+          </select>
+          <button type="button" class="icon-close-btn" id="btn-close-inspector" aria-label="Tutup inspector">
+            <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+          </button>
+        </div>
+      </div>
+
+      <h2 class="inspector-title" id="inspector-title">Judul Task</h2>
+
+      <div class="inspector-meta-chips" id="inspector-meta-chips"></div>
+
+      <div class="inspector-role-row">
+        <label class="field-label" for="inspector-role-select">Role Spesialis</label>
+        <select id="inspector-role-select" class="select-input select-compact">
+          <option value="">Otomatis / Umum</option>
+        </select>
+        <label class="field-label" for="inspector-executor-select">Eksekutor</label>
+        <select id="inspector-executor-select" class="select-input select-compact">
+          <option value="auto">Auto</option>
+          <option value="antigravity">AGY</option>
+          <option value="gemini">Gemini</option>
+          <option value="opencode">OpenCode</option>
+        </select>
+        <label class="checkbox-label inspector-swarm-check">
+          <input type="checkbox" id="inspector-use-swarm" />
+          <span>Gunakan /swarm</span>
+        </label>
+      </div>
+
+      <div class="inspector-model-row">
+        <label class="field-label" for="inspector-model-select">Model</label>
+        <select id="inspector-model-select" class="select-input select-compact">
+          <option value="">Otomatis</option>
+        </select>
+        <label class="field-label" for="inspector-thinking-select">Thinking</label>
+        <select id="inspector-thinking-select" class="select-input select-compact">
+          <option value="">Otomatis</option>
+          <option value="low">low</option>
+          <option value="medium">medium</option>
+          <option value="high">high</option>
+          <option value="xhigh">xhigh</option>
+        </select>
+      </div>
+
+      <div class="inspector-dispatch-bar">
+        <button type="button" class="btn btn-primary btn-sm" id="btn-dispatch-task">
+          <svg class="ico" viewBox="0 0 20 20" aria-hidden="true">
+            <polygon points="6,4 16,10 6,16" />
+          </svg>
+          <span id="btn-dispatch-label">Jalankan di Antigravity</span>
+        </button>
+        <div class="inspector-agy-status" id="inspector-agy-status"></div>
+      </div>
+    </header>
+
+    <div class="inspector-tabs" role="tablist" aria-label="Tab detail task">
+      <button
+        type="button"
+        role="tab"
+        class="inspector-tab is-active"
+        id="itab-btn-details"
+        data-itab="details"
+        aria-selected="true"
+        aria-controls="itab-details"
+      >
+        Task &amp; Subtasks
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="inspector-tab"
+        id="itab-btn-notes"
+        data-itab="notes"
+        aria-selected="false"
+        aria-controls="itab-notes"
+      >
+        Catatan (Obsidian)
+      </button>
+      <button
+        type="button"
+        role="tab"
+        class="inspector-tab"
+        id="itab-btn-timeline"
+        data-itab="timeline"
+        aria-selected="false"
+        aria-controls="itab-timeline"
+      >
+        Timeline &amp; Pesan
+      </button>
+    </div>
+
+    <div class="inspector-body">
+      <!-- Tab 1: Task & Subtasks -->
+      <section id="itab-details" class="inspector-tabpanel" role="tabpanel" aria-labelledby="itab-btn-details">
+        <div id="inspector-details-content"></div>
+
+        <div class="inspector-section">
+          <div class="inspector-section-head">
+            <h3 class="inspector-section-title">Subtasks</h3>
+            <span class="chip" id="inspector-subtask-chip">0/0</span>
+          </div>
+          <div id="inspector-subtasks-list" class="subtask-list"></div>
+          <form id="form-add-subtask" class="inline-add-form">
+            <input id="input-new-subtask" type="text" class="text-input" placeholder="Tambah subtask baru..." autocomplete="off" />
+            <button type="submit" class="btn btn-secondary btn-sm">Tambah</button>
+          </form>
+        </div>
+
+        <div class="inspector-section" id="inspector-references-section">
+          <div class="inspector-section-head">
+            <h3 class="inspector-section-title">Referensi (Satu Jiwa)</h3>
+            <span class="chip" id="inspector-ref-count">0</span>
+          </div>
+          <div id="inspector-references-list" class="ref-list"></div>
+          <form id="form-add-reference" class="ref-add-form">
+            <div class="ref-add-row">
+              <select id="input-ref-kind" class="select-input select-compact" aria-label="Jenis referensi">
+                <option value="document">Dokumen</option>
+                <option value="image">Gambar</option>
+                <option value="url">URL</option>
+              </select>
+              <input id="input-ref-name" type="text" class="text-input" placeholder="Nama referensi" required maxlength="200" />
+            </div>
+            <input id="input-ref-location" type="text" class="text-input mono-input" placeholder="Path dalam workspace atau https://..." required maxlength="1000" />
+            <div class="ref-add-row">
+              <input id="input-ref-desc" type="text" class="text-input" placeholder="Deskripsi (wajib untuk gambar)" maxlength="500" />
+              <button type="submit" class="btn btn-secondary btn-sm">Tambah</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="inspector-section" id="inspector-artifacts-section" hidden>
+          <div class="inspector-section-head">
+            <h3 class="inspector-section-title">Artefak Output</h3>
+            <span class="chip" id="inspector-art-count">0</span>
+          </div>
+          <div id="inspector-artifacts-list" class="ref-list"></div>
+        </div>
+
+        <div id="inspector-report-content"></div>
+
+        <div class="inspector-section" id="inspector-review-section">
+          <div class="inspector-section-head">
+            <h3 class="inspector-section-title">Review &amp; Negosiasi</h3>
+            <span class="chip" id="inspector-deal-chip" hidden></span>
+          </div>
+          <textarea id="input-review-feedback" class="text-input" rows="2" placeholder="Catatan review atau poin kritik..."></textarea>
+          <textarea id="input-revision-subtasks" class="text-input mono-textarea" rows="2" placeholder="Subtask revisi (opsional, satu per baris)..."></textarea>
+          <label class="checkbox-label">
+            <input type="checkbox" id="input-auto-redispatch" checked />
+            <span>Auto-Redispatch ke Antigravity saat minta revisi</span>
+          </label>
+          <div class="action-row review-actions">
+            <button type="button" class="btn btn-primary-soft btn-sm" id="btn-review-approve">
+              Setujui (Final Deal)
+            </button>
+            <button type="button" class="btn btn-secondary btn-sm" id="btn-review-revise">
+              Minta Revisi
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tab 2: Catatan (Obsidian) -->
+      <section id="itab-notes" class="inspector-tabpanel" role="tabpanel" aria-labelledby="itab-btn-notes" hidden>
+        <div class="notes-toolbar">
+          <div class="segmented-control" role="group" aria-label="Mode editor catatan">
+            <button type="button" class="notes-mode-btn is-selected" data-notes-mode="split">Split</button>
+            <button type="button" class="notes-mode-btn" data-notes-mode="edit">Edit</button>
+            <button type="button" class="notes-mode-btn" data-notes-mode="preview">Preview</button>
+          </div>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-save-notes">
+            Simpan Catatan
+          </button>
+        </div>
+        <p class="notes-hint">
+          Gunakan Markdown dan wikilink <code>[[#ID]]</code> atau <code>[[T-ID]]</code> untuk melompat ke task lain.
+        </p>
+        <div class="notes-workspace" id="notes-workspace" data-mode="split">
+          <textarea
+            id="inspector-notes-input"
+            class="notes-editor"
+            placeholder="# Catatan Task&#10;&#10;- [ ] Langkah pertama&#10;- Referensi: [[#1]]"
+            spellcheck="false"
+          ></textarea>
+          <div id="inspector-notes-preview" class="notes-preview" aria-label="Pratinjau Markdown"></div>
+        </div>
+      </section>
+
+      <!-- Tab 3: Timeline & Pesan -->
+      <section id="itab-timeline" class="inspector-tabpanel" role="tabpanel" aria-labelledby="itab-btn-timeline" hidden>
+        <div id="inspector-messages-list" class="message-thread"></div>
+        <form id="form-add-message" class="message-compose">
+          <label class="sr-only" for="input-new-message">Tulis pesan</label>
+          <textarea id="input-new-message" class="text-input" rows="2" placeholder="Kirim pesan atau instruksi tambahan..."></textarea>
+          <div class="message-compose-actions">
+            <button type="submit" class="btn btn-primary btn-sm">Kirim Pesan</button>
+          </div>
+        </form>
+        <div class="inspector-danger-zone">
+          <button type="button" class="btn btn-secondary btn-sm btn-danger-outline" id="btn-delete-task">
+            Hapus Task
+          </button>
+        </div>
+      </section>
+    </div>
+  </aside>
+
+  <!-- Scalable Board Switcher Palette Dialog -->
+  <div class="picker-backdrop" id="board-picker-backdrop" hidden></div>
+  <div
+    class="board-picker-dialog"
+    id="board-picker-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="board-picker-title"
+    hidden
+  >
+    <div class="board-picker-head">
+      <div class="board-picker-title-wrap">
+        <h2 class="board-picker-title" id="board-picker-title">Semua Board</h2>
+        <span class="chip" id="board-picker-total">0 board</span>
+      </div>
+      <button type="button" class="icon-close-btn" id="btn-close-board-picker" aria-label="Tutup daftar board">
+        <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+      </button>
+    </div>
+
+    <div class="board-picker-search-wrap">
+      <svg class="ico board-picker-search-ico" viewBox="0 0 20 20" aria-hidden="true">
+        <circle cx="8.75" cy="8.75" r="5" />
+        <path d="M12.5 12.5l4.25 4.25" />
+      </svg>
+      <input
+        id="board-picker-search"
+        type="search"
+        class="board-picker-search"
+        placeholder="Cari nama board atau goal..."
+        autocomplete="off"
+      />
+    </div>
+
+    <div class="board-picker-tabs" role="tablist" aria-label="Filter status board">
+      <button type="button" role="tab" class="bp-tab is-active" data-bp-tab="active" aria-selected="true">
+        <span>Aktif</span>
+        <span class="bp-tab-count" id="bp-count-active">0</span>
+      </button>
+      <button type="button" role="tab" class="bp-tab" data-bp-tab="pinned" aria-selected="false">
+        <span>Dipin</span>
+        <span class="bp-tab-count" id="bp-count-pinned">0</span>
+      </button>
+      <button type="button" role="tab" class="bp-tab" data-bp-tab="archived" aria-selected="false">
+        <span>Arsip</span>
+        <span class="bp-tab-count" id="bp-count-archived">0</span>
+      </button>
+    </div>
+
+    <div class="board-picker-list" id="board-picker-list" role="listbox" aria-label="Daftar board"></div>
+
+    <div class="board-picker-footer">
+      <span class="board-picker-hint">Esc untuk tutup</span>
+      <button type="button" class="btn btn-primary btn-sm" id="btn-bp-new-board">
+        + Buat Board Baru
+      </button>
+    </div>
+  </div>
+
+  <!-- Right-Click Context Menu for Sidebar Projects & Boards -->
+  <div class="ctx-menu" id="sidebar-context-menu" role="menu" aria-label="Menu aksi sidebar" hidden></div>
+
+  <!-- Compact Modal Dialog for Sidebar Project/Board CRUD (Create, Rename, Confirm Delete) -->
+  <div class="picker-backdrop" id="sidebar-crud-backdrop" hidden></div>
+  <div
+    class="crud-dialog"
+    id="sidebar-crud-dialog"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="crud-dialog-title"
+    hidden
+  >
+    <div class="board-picker-head">
+      <h2 class="board-picker-title" id="crud-dialog-title">Kelola Item</h2>
+      <button type="button" class="icon-close-btn" id="btn-close-crud-dialog" aria-label="Tutup dialog">
+        <svg class="ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" /></svg>
+      </button>
+    </div>
+    <form id="form-sidebar-crud" class="crud-dialog-body">
+      <p class="card-desc" id="crud-dialog-desc" hidden></p>
+      <div class="sub-field" id="crud-name-wrap">
+        <label class="field-label" for="crud-input-name" id="crud-label-name">Nama</label>
+        <input id="crud-input-name" type="text" class="text-input" maxlength="200" autocomplete="off" />
+      </div>
+      <div class="sub-field" id="crud-desc-wrap" hidden>
+        <label class="field-label" for="crud-input-desc">Deskripsi (opsional)</label>
+        <input id="crud-input-desc" type="text" class="text-input" maxlength="500" autocomplete="off" />
+      </div>
+      <div class="crud-dialog-actions">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-crud-dialog">Batal</button>
+        <button type="submit" class="btn btn-primary btn-sm" id="btn-confirm-crud-dialog">Simpan</button>
+      </div>
+    </form>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+  <script src="/ui/app.js"></script>
+</body>
+</html>
