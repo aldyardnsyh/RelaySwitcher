@@ -101,8 +101,9 @@ STARTUP_SHORTCUT_PATH = (
     / "Start Menu"
     / "Programs"
     / "Startup"
-    / "Relay MCP Hub.lnk"
+    / "RelaySwitcher.lnk"
 )
+LEGACY_STARTUP_SHORTCUT_NAMES = ("Relay MCP Hub.lnk", "Relay.lnk")
 
 
 def _now() -> str:
@@ -1638,6 +1639,10 @@ def is_startup_enabled() -> bool:
 
 
 def set_startup_enabled(enabled: bool) -> bool:
+    for legacy_name in LEGACY_STARTUP_SHORTCUT_NAMES:
+        legacy_path = STARTUP_SHORTCUT_PATH.parent / legacy_name
+        if legacy_path.is_file():
+            legacy_path.unlink(missing_ok=True)
     if not enabled:
         if STARTUP_SHORTCUT_PATH.is_file():
             STARTUP_SHORTCUT_PATH.unlink(missing_ok=True)
@@ -3058,6 +3063,8 @@ PUBLIC_ICON_PATHS = {
     "/favicon.ico",
     "/icon.png",
     "/apple-touch-icon.png",
+    "/assets/relay-icon.svg",
+    "/assets/relay-icon.png",
     "/assets/relay.svg",
     "/assets/relay-256.png",
 }
@@ -3095,7 +3102,7 @@ class RelaySecurityMiddleware(BaseHTTPMiddleware):
         if not is_mcp_path and path in PUBLIC_ICON_PATHS and request.method.upper() in ("GET", "HEAD"):
             response = await call_next(request)
             response.headers["Access-Control-Allow-Origin"] = "*"
-            response.headers["Cache-Control"] = "public, max-age=86400"
+            response.headers["Cache-Control"] = "no-cache"
             return _apply_security_headers(response)
 
         # Dashboard UI, static assets, and /api/* are strictly localhost-only.
@@ -3248,9 +3255,9 @@ def build_app(runtime: HubRuntime) -> object:
         return HTMLResponse("", status_code=404)
 
     async def public_icon_png(_: Request):
-        png = ASSETS_DIR / "relay-256.png"
-        if png.is_file():
-            return FileResponse(png, media_type="image/png")
+        for candidate in (ASSETS_DIR / "relay-icon.png", ASSETS_DIR / "relay-256.png"):
+            if candidate.is_file():
+                return FileResponse(candidate, media_type="image/png")
         return HTMLResponse("", status_code=404)
 
     async def api_state(_: Request):

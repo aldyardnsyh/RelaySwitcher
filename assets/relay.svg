@@ -1,10 +1,33 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="Relay">
-  <rect x="2" y="2" width="60" height="60" rx="14.5" fill="#1B4298"/>
-  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="13.75" stroke="#133175" stroke-width="1.5"/>
-  <!-- Top outbound relay track (Gemini -> Antigravity) -->
-  <rect x="14" y="15.75" width="11" height="11" rx="3" fill="#FFFFFF"/>
-  <rect x="29" y="18.25" width="21" height="6" rx="3" fill="#FFFFFF"/>
-  <!-- Bottom return relay track (Antigravity -> Gemini) -->
-  <rect x="14" y="38.25" width="19" height="6" rx="3" fill="#BFD4FA"/>
-  <circle cx="43" cy="41.25" r="5" stroke="#FFFFFF" stroke-width="4"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none" role="img" aria-label="RelaySwitcher">
+  <defs>
+    <linearGradient id="rs-bg" x1="8" y1="4" x2="56" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <radialGradient id="rs-sheen" cx="22%" cy="14%" r="72%">
+      <stop offset="0%" stop-color="#60A5FA" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#1E3A8A" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Squircle container -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#rs-bg)"/>
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#rs-sheen)"/>
+  <rect x="2.75" y="2.75" width="58.5" height="58.5" rx="14.25" stroke="#FFFFFF" stroke-opacity="0.2" stroke-width="1.5"/>
+
+  <!-- Cross-route track B (bottom-left to top-right) -->
+  <path d="M13 43 H21 L43 21 H49.5" stroke="#BFDBFE" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M44.5 14.5 L51.5 21 L44.5 27.5" stroke="#BFDBFE" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Subtle overpass cutout halo for track A -->
+  <path d="M21 21 L43 43" stroke="#1E3F9F" stroke-width="10" stroke-linecap="round"/>
+
+  <!-- Cross-route track A (top-left to bottom-right) -->
+  <path d="M13 21 H21 L43 43 H49.5" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M44.5 36.5 L51.5 43 L44.5 49.5" stroke="#FFFFFF" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Active cyan relay pivot node -->
+  <circle cx="32" cy="32" r="7.5" fill="#1E3A8A"/>
+  <circle cx="32" cy="32" r="5.25" fill="#38BDF8"/>
+  <circle cx="30.8" cy="30.8" r="1.8" fill="#E0F2FE"/>
 </svg>

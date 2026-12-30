@@ -19,7 +19,8 @@ ASSETS_DIR = APP_DIR / "assets"
 VBS_PATH = APP_DIR / "Launch-Relay.vbs"
 
 # Matches hub_core.STARTUP_SHORTCUT_PATH plus legacy/alternate name if present
-STARTUP_SHORTCUT_NAMES = ("Relay MCP Hub.lnk", "Relay.lnk")
+STARTUP_SHORTCUT_NAMES = ("RelaySwitcher.lnk", "Relay MCP Hub.lnk", "Relay.lnk")
+LEGACY_SHORTCUT_NAMES = ("Relay.lnk", "Relay MCP Hub.lnk")
 
 
 def _ps_quote(value: str) -> str:
@@ -110,21 +111,31 @@ def install_shortcuts() -> list[Path]:
     startup_dir = programs_dir / "Startup"
 
     targets: list[tuple[Path, str]] = [
-        (desktop_dir / "Relay.lnk", "Relay: Gemini dan Antigravity MCP Hub"),
-        (programs_dir / "Relay.lnk", "Relay: Gemini dan Antigravity MCP Hub"),
+        (desktop_dir / "RelaySwitcher.lnk", "RelaySwitcher: Multi-Agent MCP Hub"),
+        (programs_dir / "RelaySwitcher.lnk", "RelaySwitcher: Multi-Agent MCP Hub"),
     ]
 
-    # Also refresh any existing Desktop shortcut at USERPROFILE\Desktop if Desktop is redirected
-    default_desktop = Path(os.environ.get("USERPROFILE", "")) / "Desktop" / "Relay.lnk"
-    if default_desktop.parent.is_dir() and default_desktop.resolve() != (desktop_dir / "Relay.lnk").resolve():
-        if default_desktop.is_file():
-            targets.append((default_desktop, "Relay: Gemini dan Antigravity MCP Hub"))
+    # Remove legacy Relay.lnk shortcuts so users see only the crisp RelaySwitcher brand
+    for legacy_dir in (desktop_dir, programs_dir, Path(os.environ.get("USERPROFILE", "")) / "Desktop"):
+        for legacy_name in LEGACY_SHORTCUT_NAMES:
+            legacy_lnk = legacy_dir / legacy_name
+            if legacy_lnk.is_file():
+                legacy_lnk.unlink(missing_ok=True)
 
-    # Update Startup shortcut(s) only if already present
-    for startup_name in STARTUP_SHORTCUT_NAMES:
-        startup_lnk = startup_dir / startup_name
-        if startup_lnk.is_file():
-            targets.append((startup_lnk, "Relay MCP Hub (Gemini & Antigravity)"))
+    # Also refresh USERPROFILE\Desktop if Desktop is redirected
+    default_desktop = Path(os.environ.get("USERPROFILE", "")) / "Desktop" / "RelaySwitcher.lnk"
+    if default_desktop.parent.is_dir() and default_desktop.resolve() != (desktop_dir / "RelaySwitcher.lnk").resolve():
+        if default_desktop.is_file():
+            targets.append((default_desktop, "RelaySwitcher: Multi-Agent MCP Hub"))
+
+    # Migrate any existing Startup shortcut to RelaySwitcher.lnk
+    had_startup = any((startup_dir / name).is_file() for name in STARTUP_SHORTCUT_NAMES)
+    if had_startup:
+        for legacy_name in LEGACY_SHORTCUT_NAMES:
+            legacy_s = startup_dir / legacy_name
+            if legacy_s.is_file():
+                legacy_s.unlink(missing_ok=True)
+        targets.append((startup_dir / "RelaySwitcher.lnk", "RelaySwitcher MCP Hub"))
 
     updated: list[Path] = []
     for target, desc in targets:

@@ -29,7 +29,7 @@ from assets.generate_icons import generate_all_assets, render_relay_image
 from cloudflared_manager import CloudflaredManager
 from hub_core import APP_DIR, ASSETS_DIR, DATA_DIR, HubRuntime, build_app, load_config
 
-WINDOW_TITLE = "Relay"
+WINDOW_TITLE = "RelaySwitcher"
 LOG_PATH = DATA_DIR / "relay-app.log"
 NAVY_ICO_PATH = ASSETS_DIR / "relay-navy.ico"
 SERVER_WAIT_TIMEOUT = 4.0
@@ -429,12 +429,12 @@ class RelayDesktopApp:
 
     def _tray_tooltip(self, state: str) -> str:
         labels = {
-            "connected": "Relay: Terhubung (Gemini & Antigravity siap)",
-            "connecting": "Relay: Menghubungkan Cloudflare Tunnel...",
-            "error": "Relay: Tunnel bermasalah (klik untuk periksa)",
-            "stopped": "Relay: Tunnel nonaktif (hanya lokal)",
+            "connected": "RelaySwitcher: Terhubung (Gemini & Antigravity siap)",
+            "connecting": "RelaySwitcher: Menghubungkan Cloudflare Tunnel...",
+            "error": "RelaySwitcher: Tunnel bermasalah (klik untuk periksa)",
+            "stopped": "RelaySwitcher: Tunnel nonaktif (hanya lokal)",
         }
-        return labels.get(state, "Relay MCP Hub")
+        return labels.get(state, "RelaySwitcher MCP Hub")
 
     def _on_tunnel_state_change(self, state: str) -> None:
         if self.tray_icon is not None:

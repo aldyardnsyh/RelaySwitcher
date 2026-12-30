@@ -125,12 +125,15 @@ def _shortcut_targets() -> tuple[list[Path], list[Path]]:
     startup_dir = programs_dir / "Startup"
 
     core_shortcuts = [
+        desktop_dir / "RelaySwitcher.lnk",
+        programs_dir / "RelaySwitcher.lnk",
         desktop_dir / "Relay.lnk",
         programs_dir / "Relay.lnk",
     ]
-    default_desktop = Path(os.environ.get("USERPROFILE", "")) / "Desktop" / "Relay.lnk"
-    if default_desktop.resolve() != (desktop_dir / "Relay.lnk").resolve():
-        core_shortcuts.append(default_desktop)
+    for legacy_name in ("RelaySwitcher.lnk", "Relay.lnk"):
+        default_desktop = Path(os.environ.get("USERPROFILE", "")) / "Desktop" / legacy_name
+        if default_desktop.resolve() not in {p.resolve() for p in core_shortcuts}:
+            core_shortcuts.append(default_desktop)
 
     startup_shortcuts = [startup_dir / name for name in install_shortcuts.STARTUP_SHORTCUT_NAMES]
     return core_shortcuts, startup_shortcuts
@@ -418,8 +421,9 @@ def phase_verify(port: int) -> None:
         / "Start Menu"
         / "Programs"
     )
-    assert (desktop_dir / "Relay.lnk").is_file(), "Desktop Relay.lnk missing!"
-    assert (programs_dir / "Relay.lnk").is_file(), "Start Menu Relay.lnk missing!"
+    assert (desktop_dir / "RelaySwitcher.lnk").is_file(), "Desktop RelaySwitcher.lnk missing!"
+    assert (programs_dir / "RelaySwitcher.lnk").is_file(), "Start Menu RelaySwitcher.lnk missing!"
+    assert not (desktop_dir / "Relay.lnk").exists(), "Legacy Desktop Relay.lnk should be removed!"
     skill_path = Path.home() / ".gemini" / "config" / "skills" / "relay-executor" / "SKILL.md"
     skill_text = skill_path.read_text(encoding="utf-8") if skill_path.is_file() else ""
     assert skill_path.is_file() and ("v4.2" in skill_text or "v4.0" in skill_text), (
