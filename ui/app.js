@@ -1093,6 +1093,14 @@ function renderAppUpdateStatus(u) {
       dlLink.textContent = u.installer_name ? "Unduh Installer (.exe)" : "Buka Rilis GitHub";
       dlLink.hidden = false;
     }
+  } else if (!u.checked_at && !u.update_available && !u.latest_version) {
+    if (chip) {
+      chip.textContent = "Belum dicek";
+      delete chip.dataset.tone;
+    }
+    if (badge) badge.hidden = true;
+    if (srcEl) srcEl.textContent = u.error || "Klik Cek Pembaruan";
+    if (dlLink) dlLink.hidden = true;
   } else if (u.ok === false || u.source === "offline") {
     if (chip) {
       chip.textContent = "Offline / Gagal";
@@ -1289,10 +1297,15 @@ function renderOpenCodeFreeModels() {
       card.appendChild(benchEl);
     }
     if (m.rank_reason) {
-      const reasonEl = document.createElement("div");
-      reasonEl.className = "oc-free-reason";
-      reasonEl.textContent = m.rank_reason;
-      card.appendChild(reasonEl);
+      const cleanReason = m.benchmark_summary
+        ? String(m.rank_reason).replace(String(m.benchmark_summary), "").replace(/^[\s|;,:-]+|[\s|;,:-]+$/g, "").trim()
+        : String(m.rank_reason).trim();
+      if (cleanReason && cleanReason.toLowerCase() !== String(m.benchmark_summary || "").trim().toLowerCase()) {
+        const reasonEl = document.createElement("div");
+        reasonEl.className = "oc-free-reason";
+        reasonEl.textContent = cleanReason;
+        card.appendChild(reasonEl);
+      }
     }
     host.appendChild(card);
   });
