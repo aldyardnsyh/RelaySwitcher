@@ -4747,7 +4747,8 @@ html[data-theme="dark"] .crud-dialog {
   .sidebar-active-board-section,
   .sidebar-section-label,
   .sidebar-quota,
-  .sidebar-gemini-quota {
+  .sidebar-gemini-quota,
+  .sidebar-publisher {
     display: none !important;
   }
   .sidebar-top {
@@ -5459,6 +5460,195 @@ html[data-theme="dark"] .crud-dialog {
   color: var(--ink-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* =====================================================================
+   v5.1 RelaySwitcher: Dependencies Readiness, Swarm Monitor, Publisher
+   ===================================================================== */
+
+.sidebar-publisher {
+  margin-top: 6px;
+  padding: 4px 10px 0;
+  font-size: 0.67rem;
+  font-weight: 500;
+  color: var(--ink-muted);
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.card-deps {
+  margin-top: 14px;
+}
+
+.deps-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.dep-tile {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 11px 13px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.dep-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dep-name {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.dep-meta {
+  font-size: 0.74rem;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.dep-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.swarm-runs-container {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.swarm-run-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.swarm-run-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.swarm-run-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.swarm-run-title {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.swarm-run-meta {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  color: var(--ink-muted);
+}
+
+.swarm-workers-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
+  gap: 8px;
+}
+
+.swarm-worker-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 9px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.swarm-worker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.swarm-worker-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.swarm-worker-files {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-muted);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.app-publisher-row {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.app-publisher-row strong {
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.publisher-sep {
+  opacity: 0.5;
+}
+
+@media (max-width: 640px) {
+  .deps-grid,
+  .swarm-workers-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 .gem-form-foot {

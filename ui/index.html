@@ -257,6 +257,8 @@
           </svg>
           <span class="nav-label" id="theme-label">Mode Gelap</span>
         </button>
+
+        <div class="sidebar-publisher" id="sidebar-publisher">PSHT &middot; RelaySwitcher</div>
       </div>
     </aside>
 
@@ -526,6 +528,60 @@
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-install-bridge">
                   Pasang Hook Otomatis
                 </button>
+              </div>
+            </div>
+          </article>
+
+          <article class="card card-deps" id="card-deps-readiness" aria-labelledby="heading-deps">
+            <div class="card-head">
+              <div class="card-head-text">
+                <div class="log-title-row">
+                  <h2 id="heading-deps" class="card-title">Kesiapan Dependensi &amp; Koneksi</h2>
+                  <span class="chip" id="deps-summary-chip">Memeriksa...</span>
+                </div>
+                <p class="card-desc">Status otomatis cloudflared (bundled atau unduh 1-klik), Antigravity Desktop, OpenCode MCP, dan konektor Gemini.</p>
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-deps-refresh">Periksa Ulang</button>
+              </div>
+            </div>
+            <div class="deps-grid" id="deps-grid">
+              <div class="dep-tile" id="dep-tile-cloudflared">
+                <div class="dep-head">
+                  <span class="dep-name">Cloudflared Tunnel</span>
+                  <span class="chip" id="dep-cf-chip">Memeriksa</span>
+                </div>
+                <div class="dep-meta" id="dep-cf-meta">Memeriksa binary bundled / lokal...</div>
+                <div class="dep-actions">
+                  <button type="button" class="btn btn-primary btn-sm" id="btn-dep-install-cf" hidden>Pasang Otomatis (1-Klik)</button>
+                </div>
+              </div>
+
+              <div class="dep-tile" id="dep-tile-antigravity">
+                <div class="dep-head">
+                  <span class="dep-name">Antigravity Desktop</span>
+                  <span class="chip" id="dep-agy-chip">Memeriksa</span>
+                </div>
+                <div class="dep-meta" id="dep-agy-meta">MCP lokal, hook, dan skill...</div>
+              </div>
+
+              <div class="dep-tile" id="dep-tile-opencode">
+                <div class="dep-head">
+                  <span class="dep-name">OpenCode CLI (+ MCP)</span>
+                  <span class="chip" id="dep-oc-chip">Memeriksa</span>
+                </div>
+                <div class="dep-meta" id="dep-oc-meta">CLI dan konfigurasi gemini-agy-hub...</div>
+                <div class="dep-actions">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-dep-config-oc" hidden>Hubungkan MCP OpenCode</button>
+                </div>
+              </div>
+
+              <div class="dep-tile" id="dep-tile-gemini">
+                <div class="dep-head">
+                  <span class="dep-name">Gemini Connector</span>
+                  <span class="chip" id="dep-gem-chip" data-tone="warn">Manual</span>
+                </div>
+                <div class="dep-meta" id="dep-gem-meta">Tempel URL HTTPS &amp; Token ke konektor MCP Gemini.</div>
               </div>
             </div>
           </article>
@@ -1036,6 +1092,24 @@
             RelaySwitcher tidak menggunakan rotasi IP, WARP, atau bypass rate limit. Saat OpenCode terkena HTTP 429 atau kuota habis, model tersebut masuk masa cooldown lalu RelaySwitcher otomatis mencoba model free-tier terbaik berikutnya pada rantai fallback atau berpindah ke Antigravity / Gemini.
           </div>
 
+          <article class="card" id="card-swarm-monitor" aria-labelledby="heading-swarm-monitor">
+            <div class="card-head">
+              <div class="card-head-text">
+                <div class="log-title-row">
+                  <h2 id="heading-swarm-monitor" class="card-title">Swarm &amp; Sub-Agent Monitor</h2>
+                  <span class="chip" id="swarm-active-chip">0 aktif</span>
+                </div>
+                <p class="card-desc">Pantau swarm multi-agen paralel yang dijalankan dari Gemini, Antigravity, atau OpenCode (via tool MCP <code>orchestrate_swarm</code>).</p>
+              </div>
+              <div class="action-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-swarm-refresh">Segarkan Swarm</button>
+              </div>
+            </div>
+            <div id="swarm-runs-container" class="swarm-runs-container" aria-live="polite">
+              <p class="log-empty">Belum ada eksekusi swarm aktif maupun riwayat terbaru.</p>
+            </div>
+          </article>
+
           <article class="card" aria-labelledby="heading-oc-sessions">
             <div class="card-head">
               <div class="card-head-text">
@@ -1433,6 +1507,11 @@
                 </div>
               </div>
               <p class="update-notes-excerpt" id="update-notes-excerpt" hidden></p>
+              <div class="app-publisher-row" id="app-publisher-row">
+                <span>Penerbit: <strong id="app-publisher-text">PogungSoftwareHouseTeam (PSHT)</strong></span>
+                <span class="publisher-sep">|</span>
+                <span id="app-copyright-text">Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)</span>
+              </div>
             </article>
 
             <article class="card" aria-labelledby="heading-executor-settings">

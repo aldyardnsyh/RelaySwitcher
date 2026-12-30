@@ -72,6 +72,8 @@ const state = {
   opencodeLogText: "",
   opencodeApiError: "",
   geminiQuota: null,
+  dependencies: null,
+  swarmRuns: [],
   tunnelDiag: null,
   tunnelDiagLoading: false,
   agyCapabilities: null,
@@ -1309,6 +1311,288 @@ function renderOpenCodeFreeModels() {
     }
     host.appendChild(card);
   });
+}
+
+/* ---------------- Dependencies Readiness & Swarm Monitor (v5.1) ---------------- */
+
+function renderDependenciesStatus(deps) {
+  const d = deps || state.dependencies || null;
+  if (!d) return;
+
+  const cf = d.cloudflared || {};
+  const agy = d.antigravity || {};
+  const oc = d.opencode || {};
+  const gem = d.gemini || {};
+
+  const cfChip = $("#dep-cf-chip");
+  const cfMeta = $("#dep-cf-meta");
+  const cfBtn = $("#btn-dep-install-cf");
+  if (cfChip) {
+    if (cf.found) {
+      const srcMap = { bundled: "Bundled", managed: "Terpasang", system: "Sistem" };
+      cfChip.textContent = srcMap[cf.source] || "Siap";
+      cfChip.dataset.tone = "ok";
+    } else {
+      cfChip.textContent = "Belum terpasang";
+      cfChip.dataset.tone = "warn";
+    }
+  }
+  if (cfMeta) {
+    cfMeta.textContent = cf.found
+      ? `${cf.version || "cloudflared"} (${cf.source || "lokal"})${cf.path ? ` - ${cf.path}` : ""}`
+      : "Belum ditemukan. Klik Pasang Otomatis untuk mengunduh rilis resmi Cloudflare.";
+  }
+  if (cfBtn) cfBtn.hidden = Boolean(cf.found);
+
+  const agyChip = $("#dep-agy-chip");
+  const agyMeta = $("#dep-agy-meta");
+  if (agyChip) {
+    const ok = Boolean(agy.mcp_configured && agy.hook_installed);
+    agyChip.textContent = ok ? "Siap" : agy.cli_found || agy.installed ? "Parsial" : "Belum siap";
+    agyChip.dataset.tone = ok ? "ok" : agy.cli_found || agy.installed ? "warn" : "";
+  }
+  if (agyMeta) {
+    agyMeta.textContent = `CLI: ${agy.cli_found ? "Ada" : "Tidak"} | MCP: ${agy.mcp_configured ? "Ya" : "Belum"} | Hook: ${agy.hook_installed ? "Ya" : "Belum"} | Skill: ${agy.skill_installed ? "Ya" : "Belum"}`;
+  }
+
+  const ocChip = $("#dep-oc-chip");
+  const ocMeta = $("#dep-oc-meta");
+  const ocBtn = $("#btn-dep-config-oc");
+  if (ocChip) {
+    if (oc.cli_found && oc.mcp_configured) {
+      ocChip.textContent = "Siap + MCP";
+      ocChip.dataset.tone = "ok";
+    } else if (oc.cli_found) {
+      ocChip.textContent = "Perlu hubungkan";
+      ocChip.dataset.tone = "warn";
+    } else {
+      ocChip.textContent = "CLI belum ada";
+      delete ocChip.dataset.tone;
+    }
+  }
+  if (ocMeta) {
+    ocMeta.textContent = oc.cli_found
+      ? `MCP gemini-agy-hub: ${oc.mcp_configured ? "Terhubung" : "Belum terhubung"}${oc.config_path ? ` (${oc.config_path})` : ""}`
+      : "OpenCode CLI tidak terdeteksi di PATH.";
+  }
+  if (ocBtn) ocBtn.hidden = !(oc.cli_found && !oc.mcp_configured);
+
+  const gemChip = $("#dep-gem-chip");
+  const gemMeta = $("#dep-gem-meta");
+  if (gemChip) {
+    gemChip.textContent = gem.needs_manual_paste === false ? "Siap" : "Manual";
+    gemChip.dataset.tone = gem.needs_manual_paste === false ? "ok" : "warn";
+  }
+  if (gemMeta && gem.hint) gemMeta.textContent = gem.hint;
+
+  const sumChip = $("#deps-summary-chip");
+  if (sumChip) {
+    const readyCount = [Boolean(cf.found), Boolean(agy.mcp_configured), Boolean(oc.cli_found && oc.mcp_configured)].filter(Boolean).length;
+    sumChip.textContent = `${readyCount}/3 otomatis siap`;
+    sumChip.dataset.tone = readyCount === 3 ? "ok" : readyCount > 0 ? "warn" : "";
+  }
+}
+
+async function loadDependenciesStatus(forceRefresh = false) {
+  try {
+    const res = await apiFetch(`/api/deps/status?refresh=${forceRefresh ? "1" : "0"}`);
+    const d = res?.dependencies || res || null;
+    if (d) {
+      state.dependencies = d;
+      renderDependenciesStatus(d);
+    }
+  } catch {
+    /* keep existing state gracefully */
+  }
+}
+
+async function installCloudflaredOneClick() {
+  const btn = $("#btn-dep-install-cf");
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Mengunduh...";
+  }
+  try {
+    const res = await apiFetch("/api/deps/install-cloudflared", { method: "POST" });
+    if (res?.dependencies) {
+      state.dependencies = res.dependencies;
+      renderDependenciesStatus(res.dependencies);
+    }
+    if (res?.ok === false) {
+      showToast(res.error || "Gagal memasang cloudflared.");
+    } else {
+      showToast("cloudflared resmi berhasil dipasang.");
+    }
+    await refreshState();
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Pasang Otomatis (1-Klik)";
+    }
+  }
+}
+
+async function configureOpenCodeMcp() {
+  const btn = $("#btn-dep-config-oc");
+  if (btn) btn.disabled = true;
+  try {
+    const res = await apiFetch("/api/deps/configure-opencode", { method: "POST" });
+    if (res?.dependencies) {
+      state.dependencies = res.dependencies;
+      renderDependenciesStatus(res.dependencies);
+    }
+    if (res?.ok === false) {
+      showToast(res.error || "Gagal menghubungkan MCP OpenCode.");
+    } else {
+      showToast("MCP gemini-agy-hub berhasil dihubungkan ke OpenCode.");
+    }
+  } catch (err) {
+    showToast(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+function renderSwarmRuns(runs) {
+  const host = $("#swarm-runs-container");
+  const chip = $("#swarm-active-chip");
+  const list = Array.isArray(runs) ? runs : Array.isArray(state.swarmRuns) ? state.swarmRuns : [];
+  const activeCount = list.filter((r) => {
+    const st = String(r.status || "").toLowerCase();
+    return st === "running" || st === "active" || st === "spawning";
+  }).length;
+
+  if (chip) {
+    chip.textContent = `${activeCount} aktif`;
+    chip.dataset.tone = activeCount > 0 ? "warn" : list.length ? "ok" : "";
+  }
+  if (!host) return;
+  if (!list.length) {
+    host.innerHTML = '<p class="log-empty">Belum ada eksekusi swarm aktif maupun riwayat terbaru.</p>';
+    return;
+  }
+
+  host.innerHTML = "";
+  for (const r of list) {
+    const st = String(r.status || "unknown").toLowerCase();
+    const isRunning = st === "running" || st === "active" || st === "spawning";
+    const card = document.createElement("div");
+    card.className = "swarm-run-card";
+
+    const head = document.createElement("div");
+    head.className = "swarm-run-head";
+    const info = document.createElement("div");
+    info.className = "swarm-run-info";
+    const title = document.createElement("h3");
+    title.className = "swarm-run-title";
+    title.textContent = r.goal || `Swarm ${r.swarm_id || ""}`;
+    const meta = document.createElement("div");
+    meta.className = "swarm-run-meta";
+    const workers = Array.isArray(r.workers) ? r.workers : [];
+    meta.textContent = `ID: ${r.swarm_id || "-"} | Oleh: ${r.created_by || "-"} | Worker: ${workers.length} | Board #${r.board_id || "-"}`;
+    info.append(title, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "action-row";
+    const stChip = document.createElement("span");
+    stChip.className = "chip";
+    stChip.textContent = r.status || "-";
+    stChip.dataset.tone =
+      isRunning || st === "needs_review" || st === "awaiting_gemini" || st === "partial_failure"
+        ? "warn"
+        : st === "completed" || st === "done"
+          ? "ok"
+          : st === "stopped" || st === "cancelled"
+            ? ""
+            : "err";
+    actions.appendChild(stChip);
+
+    if (isRunning && r.swarm_id) {
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "btn btn-secondary btn-sm";
+      stopBtn.textContent = "Hentikan Swarm";
+      stopBtn.addEventListener("click", () => stopSwarmRun(r.swarm_id));
+      actions.appendChild(stopBtn);
+    }
+
+    head.append(info, actions);
+    card.appendChild(head);
+
+    if (workers.length) {
+      const grid = document.createElement("div");
+      grid.className = "swarm-workers-grid";
+      for (const w of workers) {
+        const wCard = document.createElement("div");
+        wCard.className = "swarm-worker-card";
+
+        const wHead = document.createElement("div");
+        wHead.className = "swarm-worker-head";
+        const roleChip = document.createElement("span");
+        roleChip.className = "chip";
+        roleChip.dataset.tone = "accent";
+        roleChip.textContent = w.role || "worker";
+        const wSt = String(w.status || "pending").toLowerCase();
+        const wStChip = document.createElement("span");
+        wStChip.className = "chip";
+        wStChip.textContent = w.status || "pending";
+        wStChip.dataset.tone =
+          wSt === "running" || wSt === "revising" || wSt === "queued" || wSt === "pending_gemini"
+            ? "warn"
+            : wSt === "done" || wSt === "completed" || wSt === "approved" || wSt === "needs_review" || wSt === "dispatched_agy"
+              ? "ok"
+              : wSt === "failed" || wSt === "rate_limited" || wSt === "needs_revision"
+                ? "err"
+                : "";
+        wHead.append(roleChip, wStChip);
+
+        const wTitle = document.createElement("div");
+        wTitle.className = "swarm-worker-title";
+        wTitle.textContent = w.task_id ? `#${w.task_id} ${w.title || ""}` : w.title || "-";
+
+        const wMeta = document.createElement("div");
+        wMeta.className = "oc-session-sub";
+        wMeta.textContent = `${w.executor || "auto"}${w.model ? ` / ${w.model}` : ""}`;
+
+        wCard.append(wHead, wTitle, wMeta);
+
+        const owns = Array.isArray(w.owns_files) ? w.owns_files : [];
+        if (owns.length) {
+          const filesEl = document.createElement("div");
+          filesEl.className = "swarm-worker-files";
+          filesEl.textContent = owns.join(", ");
+          filesEl.title = owns.join("\n");
+          wCard.appendChild(filesEl);
+        }
+        grid.appendChild(wCard);
+      }
+      card.appendChild(grid);
+    }
+    host.appendChild(card);
+  }
+}
+
+async function loadSwarmRuns() {
+  try {
+    const res = await apiFetch("/api/swarm/runs?limit=20");
+    const runs = Array.isArray(res?.runs) ? res.runs : Array.isArray(res?.swarms) ? res.swarms : Array.isArray(res) ? res : [];
+    state.swarmRuns = runs;
+    renderSwarmRuns(runs);
+  } catch {
+    renderSwarmRuns(state.swarmRuns);
+  }
+}
+
+async function stopSwarmRun(swarmId) {
+  try {
+    await apiFetch(`/api/swarm/stop/${encodeURIComponent(swarmId)}`, { method: "POST" });
+    showToast(`Permintaan berhenti dikirim ke swarm ${swarmId}.`);
+    await loadSwarmRuns();
+  } catch (err) {
+    showToast(err.message);
+  }
 }
 
 async function loadOpenCodeOverview(forceRefreshModels = false) {
@@ -2619,6 +2903,20 @@ function renderState(data) {
   renderGeminiQuota(state.geminiQuota, state.agyCapabilities);
   if (data.update_status) {
     renderAppUpdateStatus(data.update_status);
+  }
+  if (data.dependencies) {
+    state.dependencies = data.dependencies;
+    renderDependenciesStatus(data.dependencies);
+  }
+  if (Array.isArray(data.swarms)) {
+    state.swarmRuns = data.swarms;
+    if (state.activeTab === "opencode") renderSwarmRuns(data.swarms);
+  }
+  if (data.app?.publisher && $("#app-publisher-text")) {
+    $("#app-publisher-text").textContent = data.app.publisher;
+  }
+  if (data.app?.copyright && $("#app-copyright-text")) {
+    $("#app-copyright-text").textContent = data.app.copyright;
   }
 
   // Settings & Logs
@@ -4750,7 +5048,9 @@ function switchTab(tabName) {
     tabName === "opencode";
   $("#main-canvas").classList.toggle("is-wide", isWide);
   $(".workspace")?.classList.toggle("is-wide", isWide);
-  if (tabName === "tasks") {
+  if (tabName === "connect") {
+    loadDependenciesStatus();
+  } else if (tabName === "tasks") {
     loadBoardsAndTasks();
   } else if (tabName === "projects") {
     apiFetch("/api/boards")
@@ -4762,6 +5062,7 @@ function switchTab(tabName) {
       .catch(() => renderProjectsDirectory());
   } else if (tabName === "opencode") {
     loadOpenCodeOverview();
+    loadSwarmRuns();
   } else if (tabName === "skills") {
     loadSkillsCatalog(false);
   } else if (tabName === "settings") {
@@ -5199,6 +5500,10 @@ function bindEvents() {
     }
   });
   $("#btn-check-update")?.addEventListener("click", () => checkAppUpdate(true));
+  $("#btn-deps-refresh")?.addEventListener("click", () => loadDependenciesStatus(true));
+  $("#btn-dep-install-cf")?.addEventListener("click", () => installCloudflaredOneClick());
+  $("#btn-dep-config-oc")?.addEventListener("click", () => configureOpenCodeMcp());
+  $("#btn-swarm-refresh")?.addEventListener("click", () => loadSwarmRuns());
   $$(".oc-filter-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.opencodeFilter = btn.dataset.ocFilter || "all";
@@ -5916,6 +6221,7 @@ document.addEventListener("DOMContentLoaded", () => {
   bindEvents();
   loadRoles();
   refreshState();
+  loadDependenciesStatus();
   apiFetch("/api/boards")
     .then((res) => {
       if (Array.isArray(res?.boards)) {
