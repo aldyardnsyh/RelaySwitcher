@@ -207,6 +207,8 @@ class UpdateCheckerService:
         self._cached_at_ts: float = 0.0
         self._last_attempt_ts: float = 0.0
         self._last_trigger: str = ""
+        self._last_check_offline: bool = False
+        self._last_error: str = ""
         self._load_persisted()
 
     def _base_payload(self, *, source: str = "offline", error: str = "") -> dict[str, Any]:
@@ -270,12 +272,17 @@ class UpdateCheckerService:
         """Return cached update check state immediately with zero network I/O."""
         with self._lock:
             if self._cached is None:
-                return self._base_payload(source="offline", error="Belum pernah memeriksa pembaruan.")
+                return self._base_payload(source="offline", error=self._last_error or "Belum pernah memeriksa pembaruan.")
             view = dict(self._cached)
             view["current_version"] = self.current_version
             if view.get("latest_version"):
                 view["update_available"] = compare_versions(self.current_version, view["latest_version"]) < 0
-            view["source"] = "cache" if view.get("ok") else str(view.get("source") or "offline")
+            if self._last_check_offline:
+                view["ok"] = False
+                view["source"] = "offline"
+                view["error"] = self._last_error or str(view.get("error") or "Gagal menghubungi GitHub Releases.")
+            else:
+                view["source"] = "cache" if view.get("ok") else str(view.get("source") or "offline")
             view["last_trigger"] = self._last_trigger or str(view.get("last_trigger") or "")
             view["auto_check_enabled"] = True
             return view
@@ -295,8 +302,11 @@ class UpdateCheckerService:
         with self._lock:
             self._last_trigger = clean_trigger
             never_checked = self._cached is None and self._last_attempt_ts == 0.0
-            is_offline = (self._cached is None) or (not self._cached.get("ok")) or (
-                str(self._cached.get("source") or "") == "offline"
+            is_offline = (
+                (self._cached is None)
+                or (not self._cached.get("ok"))
+                or self._last_check_offline
+                or (str(self._cached.get("source") or "") == "offline")
             )
             elapsed_since_attempt = now_ts - self._last_attempt_ts if self._last_attempt_ts > 0.0 else float("inf")
 
@@ -307,9 +317,11 @@ class UpdateCheckerService:
                     view = (
                         dict(self._cached)
                         if self._cached is not None
-                        else self._base_payload(source="offline", error="Menunggu jeda sebelum coba ulang.")
+                        else self._base_payload(source="offline", error=self._last_error or "Menunggu jeda sebelum coba ulang.")
                     )
+                    view["ok"] = False
                     view["source"] = "offline"
+                    view["error"] = self._last_error or str(view.get("error") or "Menunggu jeda sebelum coba ulang.")
                     view["current_version"] = self.current_version
                     view["last_trigger"] = clean_trigger
                     view["auto_check_enabled"] = True
@@ -333,6 +345,7 @@ class UpdateCheckerService:
         with self._lock:
             if (
                 not force_refresh
+                and not self._last_check_offline
                 and self._cached is not None
                 and self._cached.get("ok")
                 and (now_ts - self._cached_at_ts) < self.cache_ttl_seconds
@@ -399,12 +412,16 @@ class UpdateCheckerService:
         with self._lock:
             self._cached = dict(result)
             self._cached_at_ts = now_ts
+            self._last_check_offline = False
+            self._last_error = ""
             self._persist(result, now_ts)
         return result
 
     def _offline_result(self, error: str, now_ts: float) -> dict[str, Any]:
         with self._lock:
             self._last_attempt_ts = now_ts
+            self._last_check_offline = True
+            self._last_error = error
             if self._cached is not None:
                 view = dict(self._cached)
                 view["ok"] = False

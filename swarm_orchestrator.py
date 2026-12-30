@@ -257,12 +257,29 @@ class SwarmOrchestrator:
         if not isinstance(items, list):
             return
         with self._lock:
+            reconciled = False
+            now_iso = _now_iso()
             for item in items:
                 if not isinstance(item, dict) or not item.get("swarm_id"):
                     continue
                 sid = str(item["swarm_id"])
-                self._runs[sid] = copy.deepcopy(item)
+                run_copy = copy.deepcopy(item)
+                run_dirty = False
+                for w in run_copy.get("workers") or []:
+                    if w.get("executor") == "opencode" and str(w.get("status") or "") in ("queued", "running", "revising"):
+                        w["status"] = "failed"
+                        w["error"] = "Sesi terputus saat RelaySwitcher dimulai ulang."
+                        w["ended_at"] = w.get("ended_at") or now_iso
+                        w["updated_at"] = now_iso
+                        run_dirty = True
+                        reconciled = True
+                if run_dirty:
+                    run_copy["status"] = _recompute_swarm_status(run_copy)
+                    run_copy["updated_at"] = now_iso
+                self._runs[sid] = run_copy
                 self._order.append(sid)
+            if reconciled:
+                self._persist_locked()
 
     def _persist_locked(self) -> None:
         if self._store is None or not hasattr(self._store, "set_cache"):
@@ -547,7 +564,7 @@ class SwarmOrchestrator:
                     f"Swarm worker [{role_id}] menyelesaikan '{worker.get('title', '')}' "
                     f"dengan model {picked_model} dalam {elapsed:.1f}s."
                 )
-                self._safe_submit_report(
+                rep_ok, rep_err = self._safe_submit_report(
                     task_id=task_id,
                     summary=summary,
                     files_changed=list(worker.get("owns_files") or []),
@@ -558,6 +575,27 @@ class SwarmOrchestrator:
                     self_check="Laporan otomatis swarm runner; wajib direview terhadap diff aktual sebelum approve.",
                     review_focus="Periksa perubahan hanya di owned_files dan jalankan uji tambahan bila perlu.",
                 )
+                if not rep_ok:
+                    gate_msg = f"Laporan otomatis ditolak evidence gate: {rep_err or 'bukti kurang'}."
+                    self._safe_post_message(
+                        task_id,
+                        "antigravity",
+                        f"[SWARM {swarm_id}] Exit 0 tetapi {gate_msg} Lengkapi laporan manual sebelum review.",
+                    )
+                    self._update_worker(
+                        swarm_id,
+                        task_id,
+                        status="failed",
+                        model=picked_model,
+                        log_path=last_log_path,
+                        exit_code=0,
+                        elapsed_seconds=round(elapsed, 2),
+                        models_tried=tried_models,
+                        error=gate_msg,
+                        ended_at=_now_iso(),
+                    )
+                    self._emit("swarm_worker_failed", {"swarm_id": swarm_id, "task_id": task_id, "error": gate_msg})
+                    return
                 self._safe_post_message(
                     task_id,
                     "antigravity",
@@ -614,11 +652,11 @@ class SwarmOrchestrator:
         verification_result: str,
         self_check: str,
         review_focus: str,
-    ) -> None:
+    ) -> tuple[bool, str]:
         if self._store is None or not hasattr(self._store, "submit_report"):
-            return
+            return False, "store.submit_report tidak tersedia"
         try:
-            self._store.submit_report(
+            res = self._store.submit_report(
                 task_id=task_id,
                 summary=summary,
                 files_changed=files_changed,
@@ -626,8 +664,16 @@ class SwarmOrchestrator:
                 self_check=self_check,
                 review_focus=review_focus,
             )
-        except Exception:
-            pass
+            if isinstance(res, dict) and res.get("ok"):
+                return True, ""
+            if isinstance(res, dict):
+                missing = res.get("missing")
+                if missing:
+                    return False, ", ".join(str(m) for m in missing)
+                return False, str(res.get("error") or "submit_report gagal")
+            return bool(res), ""
+        except Exception as exc:
+            return False, f"{type(exc).__name__}: {exc}"
 
     def plan_and_spawn(
         self,
@@ -821,11 +867,23 @@ class SwarmOrchestrator:
                     board=board_info or {"id": bid, "name": "RelaySwitcher"},
                 )
                 if agy_res.get("ok"):
+                    conv_id = str(agy_res.get("conversation_id") or "")
+                    run_state = str(agy_res.get("run_state") or "RUN_STATE_RUNNING")
+                    if conv_id and self._store is not None and hasattr(self._store, "update_meta"):
+                        try:
+                            self._store.update_meta(
+                                tid,
+                                agy_conversation_id=conv_id,
+                                agy_run_state=run_state,
+                                deal_status="executing",
+                            )
+                        except Exception:
+                            pass
                     self._update_worker(
                         swarm_id,
                         tid,
                         status="dispatched_agy",
-                        conversation_id=str(agy_res.get("conversation_id") or ""),
+                        conversation_id=conv_id,
                         model=str(agy_res.get("model_resolved") or wr["model_requested"]),
                         started_at=_now_iso(),
                     )
@@ -857,17 +915,39 @@ class SwarmOrchestrator:
             ids = list(reversed(self._order))[:cap]
             return [copy.deepcopy(self._runs[sid]) for sid in ids if sid in self._runs]
 
+    def _shutdown_executor(self, swarm_id: str, *, wait: bool = False) -> None:
+        with self._lock:
+            ex = self._executors.pop(swarm_id, None)
+            self._futures.pop(swarm_id, None)
+        if ex is not None:
+            try:
+                ex.shutdown(wait=wait, cancel_futures=not wait)
+            except Exception:
+                pass
+
+    def shutdown(self, wait: bool = False) -> None:
+        """Cleanly shut down all active swarm ThreadPoolExecutors."""
+        with self._lock:
+            sids = list(self._executors.keys())
+            for ev in self._cancel_events.values():
+                ev.set()
+        for sid in sids:
+            self._shutdown_executor(sid, wait=wait)
+
     def join_swarm(self, swarm_id: str, timeout: float = 10.0) -> dict[str, Any]:
         """Wait for any background OpenCode futures belonging to `swarm_id` (useful for tests)."""
         with self._lock:
             futs = list(self._futures.get(swarm_id) or [])
         deadline = time.monotonic() + max(0.1, float(timeout))
+        all_done = True
         for fut in futs:
             rem = max(0.0, deadline - time.monotonic())
             try:
                 fut.result(timeout=rem)
             except Exception:
-                pass
+                all_done = False
+        if all_done and futs:
+            self._shutdown_executor(swarm_id, wait=True)
         return self.get_swarm(swarm_id)
 
     def review_worker(
@@ -977,6 +1057,7 @@ class SwarmOrchestrator:
             swarm["status"] = "cancelled"
             swarm["updated_at"] = _now_iso()
             self._persist_locked()
+        self._shutdown_executor(sid, wait=False)
 
         self._emit("swarm_stopped", {"swarm_id": sid, "stopped_task_ids": stopped_ids, "cancelled_task_ids": cancelled_ids})
         return {

@@ -206,9 +206,9 @@ Gunakan mode ini ketika Gemini kehabisan kuota atau pengguna ingin membangun/mel
 
 ## Mode 3: Cross-Executor Swarm (`orchestrate_swarm` MCP tool)
 Gunakan tool MCP `orchestrate_swarm` saat tugas besar dapat dipecah menjadi 2-8 worker paralel dengan kepemilikan file yang **tidak bertabrakan**:
-- `orchestrate_swarm(action="plan_and_spawn", board_id=<id>, goal="...", workspace_path="...", max_parallel=2, workers=[{{role, title, instruction, owns_files:[...], executor:"auto|opencode|agy|gemini", model:"auto"}}])` -> menolak otomatis (`file_ownership_conflict`) bila ada overlap `owns_files`. Worker `opencode` berjalan paralel dengan ranking model free-tier berbasis benchmark + failover 429 otomatis (tanpa IP/WARP rotation).
+- `orchestrate_swarm(action="spawn", board_id=<id>, goal="...", workspace_path="...", max_parallel=2, workers=[{{role, title, instruction, owns_files:[...], executor:"auto|opencode|agy|gemini", model:"auto"}}])` -> menolak otomatis (`file_ownership_conflict`) bila ada overlap `owns_files`. Worker `opencode` berjalan paralel dengan ranking model free-tier berbasis benchmark + failover 429 otomatis (tanpa IP/WARP rotation).
 - `orchestrate_swarm(action="status", swarm_id="swm-...")` / `orchestrate_swarm(action="list")` -> pantau progres semua worker dan status review.
-- `orchestrate_swarm(action="review_worker", swarm_id="swm-...", task_id=<tid>, verdict="approved"|"needs_revision", feedback="...", auto_respawn=True)` -> approve atau respawn sub-agent revisi dengan feedback.
+- `orchestrate_swarm(action="review", swarm_id="swm-...", task_id=<tid>, verdict="approved"|"needs_revision"|"changes_requested", feedback="...", auto_respawn=True)` -> approve atau respawn sub-agent revisi dengan feedback.
 - `orchestrate_swarm(action="stop", swarm_id="swm-...")` -> hentikan seluruh sub-agent aktif dalam swarm.
 
 ## Self-Registering the Relay Bridge (if needed)
