@@ -353,8 +353,16 @@ def phase_verify(port: int) -> None:
         f"Missing v5.0 free_models ranking fields in /api/opencode/models: {list(oc_models.keys())}"
     )
     gq = _http_json(f"{base}/api/gemini/quota", timeout=5.0)
-    assert gq.get("ok") is True and gq.get("is_live") is False and gq.get("cookie_scraping_enabled") is False, (
-        f"Unexpected /api/gemini/quota payload: {gq}"
+    assert (
+        gq.get("ok") is True
+        and gq.get("is_live") is False
+        and gq.get("cookie_scraping_enabled") is False
+        and "current_used_pct" in gq
+        and "weekly_used_pct" in gq
+    ), f"Unexpected /api/gemini/quota payload: {gq}"
+    upd = _http_json(f"{base}/api/update/check", timeout=10.0)
+    assert "current_version" in upd and "update_available" in upd and "source" in upd, (
+        f"Unexpected /api/update/check payload: {upd}"
     )
     diag = _http_json(f"{base}/api/tunnel/diagnose", method="POST", timeout=15.0)
     assert "binary_found" in diag and "dns_status" in diag and "recommended_action" in diag, (
