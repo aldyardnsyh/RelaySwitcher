@@ -356,6 +356,8 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         self._orig_cfg = hub_core.CONFIG_PATH
         self._orig_runtime = hub_core._active_runtime
         self._orig_cap_fb = hub_core._agy_cap_fallback_service
+        self._orig_no_autoupd = os.environ.get("RELAY_DISABLE_AUTO_UPDATE")
+        os.environ["RELAY_DISABLE_AUTO_UPDATE"] = "1"
 
         hub_core.DB_PATH = self.tmp_dir / "test_hub.db"
         hub_core.CONFIG_PATH = self.tmp_dir / "test_config.json"
@@ -384,6 +386,10 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         hub_core.CONFIG_PATH = self._orig_cfg
         hub_core._active_runtime = self._orig_runtime
         hub_core._agy_cap_fallback_service = self._orig_cap_fb
+        if self._orig_no_autoupd is None:
+            os.environ.pop("RELAY_DISABLE_AUTO_UPDATE", None)
+        else:
+            os.environ["RELAY_DISABLE_AUTO_UPDATE"] = self._orig_no_autoupd
         self._tmp.cleanup()
 
     def test_mcp_exact_14_tools_and_origin_security(self):
@@ -647,7 +653,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         # state_payload exposes v5.0 RelaySwitcher name/version and tunnel health fields
         st = self.client.get("/api/state").json()
         self.assertEqual(st["app"]["name"], "RelaySwitcher")
-        self.assertEqual(st["app"]["version"], "1.0.0")
+        self.assertEqual(st["app"]["version"], "1.1.0")
         self.assertIn("dns_ready", st["tunnel"])
         self.assertIn("dns_status", st["tunnel"])
         self.assertIn("diagnostics", st["tunnel"])
@@ -809,7 +815,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertEqual(mcp_r.status_code, 200)
             payload_text = mcp_r.json()["result"]["content"][0]["text"]
             rs = json.loads(payload_text)
-            self.assertEqual(rs["version"], "1.0.0")
+            self.assertEqual(rs["version"], "1.1.0")
             self.assertIn("tunnel_health", rs)
             self.assertIn("opencode_sessions", rs)
             self.assertIn("gemini_quota", rs)
@@ -1052,6 +1058,52 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.client.get("/api/update/check", headers={"x-forwarded-for": "203.0.113.5"}).status_code,
             403,
         )
+        self.assertEqual(
+            self.client.get("/api/update/check?trigger=online", headers={"x-forwarded-for": "203.0.113.5"}).status_code,
+            403,
+        )
+
+        # v1.1.0 check_if_needed: offline -> <60s anti-flap blocked -> >=60s reconnect retry succeeds
+        attempts = {"n": 0}
+        now_box = {"t": 1_800_000_000.0}
+
+        def _flap_fetch(_url: str, _headers: dict, _timeout: float) -> dict:
+            attempts["n"] += 1
+            if attempts["n"] == 1:
+                raise OSError("temporary offline")
+            return {
+                "tag_name": "v1.2.0",
+                "name": "RelaySwitcher 1.2.0",
+                "html_url": "https://github.com/aldyardnsyh/RelaySwitcher/releases/tag/v1.2.0",
+                "published_at": "2027-01-02T00:00:00Z",
+                "body": "Reconnected release check.",
+                "assets": [],
+            }
+
+        uc = hub_core.UpdateCheckerService(current_version="1.1.0", fetch_json=_flap_fetch)
+        r1 = uc.check_if_needed(trigger="startup", min_retry_offline_seconds=60.0, now=now_box["t"])
+        self.assertFalse(r1["ok"])
+        self.assertEqual(r1["source"], "offline")
+        self.assertEqual(r1["last_trigger"], "startup")
+        self.assertTrue(r1["auto_check_enabled"])
+
+        # Within 60s anti-flap guard: MUST NOT hit network again
+        r2 = uc.check_if_needed(trigger="reconnect", min_retry_offline_seconds=60.0, now=now_box["t"] + 15.0)
+        self.assertEqual(attempts["n"], 1)
+        self.assertEqual(r2["source"], "offline")
+
+        # After 60s cooldown: reconnect retry succeeds
+        r3 = uc.check_if_needed(trigger="reconnect", min_retry_offline_seconds=60.0, now=now_box["t"] + 65.0)
+        self.assertEqual(attempts["n"], 2)
+        self.assertTrue(r3["ok"])
+        self.assertTrue(r3["update_available"])
+        self.assertEqual(r3["last_trigger"], "reconnect")
+
+        # /api/update/check?trigger=online works locally
+        self.runtime.update_checker = uc
+        ro = self.client.get("/api/update/check?trigger=online")
+        self.assertEqual(ro.status_code, 200)
+        self.assertTrue(ro.json()["ok"])
 
     def test_v51_publisher_deps_and_swarm_orchestrator(self):
         from cloudflared_manager import locate_cloudflared

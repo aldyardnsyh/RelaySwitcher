@@ -598,13 +598,28 @@ class RelayDesktopApp:
             )
         return False
 
+    def _open_update_settings(self, *_: object) -> None:
+        self.show_window()
+        if self.window is not None:
+            def _focus_tab() -> None:
+                try:
+                    self.window.evaluate_js(
+                        "window.location.hash='#settings';"
+                        "const t=document.getElementById('tab-settings');if(t)t.click();"
+                        "const c=document.getElementById('card-app-update');if(c)c.scrollIntoView({behavior:'smooth',block:'center'});"
+                    )
+                except Exception:
+                    pass
+            threading.Timer(0.25, _focus_tab).start()
+
     def _start_tray_thread(self) -> None:
         menu = pystray.Menu(
-            pystray.MenuItem("Buka Relay", self.show_window, default=True),
+            pystray.MenuItem("Buka RelaySwitcher", self.show_window, default=True),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Salin URL Gemini", self.copy_gemini_url),
             pystray.MenuItem("Salin URL Antigravity", self.copy_antigravity_url),
             pystray.MenuItem("Restart Tunnel", self.restart_tunnel),
+            pystray.MenuItem("Cek Pembaruan...", self._open_update_settings),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Keluar", self.quit_app),
         )

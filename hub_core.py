@@ -74,7 +74,7 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
 APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
@@ -307,6 +307,19 @@ class BoardEventBus:
         if not self._clients:
             return
         asyncio.create_task(self._broadcast(payload))
+
+    def broadcast_raw(self, payload: dict) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed() or not self._clients:
+            return
+        try:
+            running = asyncio.get_running_loop()
+        except RuntimeError:
+            running = None
+        if running is loop:
+            asyncio.create_task(self._broadcast(payload))
+        else:
+            loop.call_soon_threadsafe(lambda: asyncio.create_task(self._broadcast(payload)))
 
     async def _broadcast(self, payload: dict) -> None:
         dead: list[WebSocket] = []
@@ -3373,7 +3386,15 @@ def build_app(runtime: HubRuntime) -> object:
 
     async def api_update_check(request: Request):
         force = request.query_params.get("refresh", "").strip().lower() in ("1", "true", "yes")
-        res = await asyncio.to_thread(runtime.update_checker.check, force)
+        trigger = request.query_params.get("trigger", "").strip().lower()
+        if force:
+            res = await asyncio.to_thread(runtime.update_checker.check, True)
+        elif trigger == "online":
+            res = await asyncio.to_thread(runtime.update_checker.check_if_needed, "reconnect")
+        else:
+            res = await asyncio.to_thread(runtime.update_checker.check, False)
+        if res.get("source") == "github" or trigger == "online":
+            runtime.event_bus.broadcast_raw({"type": "update_status", "update_status": res})
         return JSONResponse(res)
 
     async def api_deps_status(request: Request):
@@ -4416,18 +4437,55 @@ def build_app(runtime: HubRuntime) -> object:
             except Exception:
                 pass
 
+    async def _auto_check_updates() -> None:
+        if os.environ.get("RELAY_DISABLE_AUTO_UPDATE") == "1":
+            return
+        last_tunnel_state = ""
+        try:
+            await asyncio.sleep(3.0)
+            res = await asyncio.to_thread(runtime.update_checker.check_if_needed, "startup")
+            runtime.event_bus.broadcast_raw({"type": "update_status", "update_status": res})
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            pass
+        elapsed_since_periodic = 0.0
+        while True:
+            try:
+                await asyncio.sleep(15.0)
+                elapsed_since_periodic += 15.0
+                # Reconnect trigger: tunnel transitioned to connected while cached update status is unchecked/offline
+                t_state = str(runtime.tunnel.snapshot().get("state") or "")
+                if t_state == "connected" and last_tunnel_state != "connected":
+                    cached = runtime.update_checker.get_cached_view()
+                    if not cached.get("checked_at") or cached.get("source") == "offline":
+                        res = await asyncio.to_thread(runtime.update_checker.check_if_needed, "reconnect")
+                        runtime.event_bus.broadcast_raw({"type": "update_status", "update_status": res})
+                        elapsed_since_periodic = 0.0
+                last_tunnel_state = t_state
+                if elapsed_since_periodic >= 21600.0:
+                    res = await asyncio.to_thread(runtime.update_checker.check_if_needed, "periodic")
+                    runtime.event_bus.broadcast_raw({"type": "update_status", "update_status": res})
+                    elapsed_since_periodic = 0.0
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                pass
+
     @asynccontextmanager
     async def _combined_lifespan(starlette_app):
         runtime.event_bus.attach_loop(asyncio.get_running_loop())
         poller = asyncio.create_task(_poll_running_agy_tasks())
         cap_poller = asyncio.create_task(_poll_agy_capabilities())
+        upd_poller = asyncio.create_task(_auto_check_updates())
         try:
             async with orig_lifespan(starlette_app) as state:
                 yield state
         finally:
             poller.cancel()
             cap_poller.cancel()
-            for task_bg in (poller, cap_poller):
+            upd_poller.cancel()
+            for task_bg in (poller, cap_poller, upd_poller):
                 try:
                     await task_bg
                 except asyncio.CancelledError:

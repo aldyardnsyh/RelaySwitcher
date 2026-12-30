@@ -178,7 +178,7 @@ class UpdateCheckerService:
 
     def __init__(
         self,
-        current_version: str = "1.0.0",
+        current_version: str = "1.1.0",
         *,
         repo: str = GITHUB_REPO,
         cache_ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS,
@@ -205,6 +205,8 @@ class UpdateCheckerService:
         self._lock = threading.RLock()
         self._cached: dict[str, Any] | None = None
         self._cached_at_ts: float = 0.0
+        self._last_attempt_ts: float = 0.0
+        self._last_trigger: str = ""
         self._load_persisted()
 
     def _base_payload(self, *, source: str = "offline", error: str = "") -> dict[str, Any]:
@@ -223,6 +225,8 @@ class UpdateCheckerService:
             "checked_at": "",
             "source": source,
             "error": error,
+            "last_trigger": self._last_trigger,
+            "auto_check_enabled": True,
         }
 
     def _load_persisted(self) -> None:
@@ -271,12 +275,61 @@ class UpdateCheckerService:
             view["current_version"] = self.current_version
             if view.get("latest_version"):
                 view["update_available"] = compare_versions(self.current_version, view["latest_version"]) < 0
-            view["source"] = "cache"
+            view["source"] = "cache" if view.get("ok") else str(view.get("source") or "offline")
+            view["last_trigger"] = self._last_trigger or str(view.get("last_trigger") or "")
+            view["auto_check_enabled"] = True
             return view
 
-    def check(self, force_refresh: bool = False, *, now: float | None = None) -> dict[str, Any]:
+    def check_if_needed(
+        self,
+        trigger: str = "auto",
+        *,
+        min_retry_offline_seconds: float = 60.0,
+        now: float | None = None,
+    ) -> dict[str, Any]:
+        """Smart background check: retries after offline cooldown, respects TTL & anti-flap guard."""
+        clean_trigger = str(trigger or "auto").strip() or "auto"
+        now_ts = float(time.time() if now is None else now)
+        cooldown = max(1.0, float(min_retry_offline_seconds))
+
+        with self._lock:
+            self._last_trigger = clean_trigger
+            never_checked = self._cached is None and self._last_attempt_ts == 0.0
+            is_offline = (self._cached is None) or (not self._cached.get("ok")) or (
+                str(self._cached.get("source") or "") == "offline"
+            )
+            elapsed_since_attempt = now_ts - self._last_attempt_ts if self._last_attempt_ts > 0.0 else float("inf")
+
+            if never_checked:
+                pass
+            elif is_offline:
+                if elapsed_since_attempt < cooldown:
+                    view = (
+                        dict(self._cached)
+                        if self._cached is not None
+                        else self._base_payload(source="offline", error="Menunggu jeda sebelum coba ulang.")
+                    )
+                    view["source"] = "offline"
+                    view["current_version"] = self.current_version
+                    view["last_trigger"] = clean_trigger
+                    view["auto_check_enabled"] = True
+                    return view
+                return self.check(force_refresh=True, now=now_ts, _trigger=clean_trigger)
+            else:
+                return self.check(force_refresh=False, now=now_ts, _trigger=clean_trigger)
+
+        return self.check(force_refresh=True, now=now_ts, _trigger=clean_trigger)
+
+    def check(
+        self,
+        force_refresh: bool = False,
+        *,
+        now: float | None = None,
+        _trigger: str = "",
+    ) -> dict[str, Any]:
         """Check GitHub Releases API (or return cached result when within TTL)."""
         now_ts = float(time.time() if now is None else now)
+        eff_trigger = str(_trigger or ("manual" if force_refresh else "auto")).strip()
         with self._lock:
             if (
                 not force_refresh
@@ -284,12 +337,18 @@ class UpdateCheckerService:
                 and self._cached.get("ok")
                 and (now_ts - self._cached_at_ts) < self.cache_ttl_seconds
             ):
+                if _trigger:
+                    self._last_trigger = eff_trigger
                 view = dict(self._cached)
                 view["current_version"] = self.current_version
                 if view.get("latest_version"):
                     view["update_available"] = compare_versions(self.current_version, view["latest_version"]) < 0
                 view["source"] = "cache"
+                view["last_trigger"] = self._last_trigger or str(view.get("last_trigger") or "")
+                view["auto_check_enabled"] = True
                 return view
+            self._last_attempt_ts = now_ts
+            self._last_trigger = eff_trigger
 
         headers = {
             "Accept": "application/vnd.github+json",
@@ -334,6 +393,8 @@ class UpdateCheckerService:
             "checked_at": _now_iso(now_ts),
             "source": "github",
             "error": "",
+            "last_trigger": eff_trigger,
+            "auto_check_enabled": True,
         }
         with self._lock:
             self._cached = dict(result)
@@ -343,6 +404,7 @@ class UpdateCheckerService:
 
     def _offline_result(self, error: str, now_ts: float) -> dict[str, Any]:
         with self._lock:
+            self._last_attempt_ts = now_ts
             if self._cached is not None:
                 view = dict(self._cached)
                 view["ok"] = False
@@ -350,6 +412,8 @@ class UpdateCheckerService:
                 view["error"] = error
                 view["checked_at"] = _now_iso(now_ts)
                 view["current_version"] = self.current_version
+                view["last_trigger"] = self._last_trigger
+                view["auto_check_enabled"] = True
                 if view.get("latest_version"):
                     view["update_available"] = compare_versions(self.current_version, view["latest_version"]) < 0
                 return view
