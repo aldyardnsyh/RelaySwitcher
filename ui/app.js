@@ -84,7 +84,8 @@ const state = {
   skillsProvider: "",
   crudDialogContext: null,
   boards: [],
-  activeBoardId: 1,
+  defaultBoardId: null,
+  activeBoardId: Number(localStorage.getItem("relayswitcher_board_id")) || 0,
   activeBoard: null,
   tasks: [],
   roles: [],
@@ -93,8 +94,10 @@ const state = {
   featureFilter: "",
   roleFilter: "",
   searchFilter: "",
-  compactMode: false,
-  taskViewMode: "kanban",
+  taskSort: localStorage.getItem("relayswitcher_task_sort") || "updated",
+  expandedCompletedProjects: new Set(),
+  compactMode: localStorage.getItem("relayswitcher_compact") === "1",
+  taskViewMode: localStorage.getItem("relayswitcher_view_mode") || "kanban",
   boardPickerOpen: false,
   boardPickerTab: "active",
   boardPickerQuery: "",
@@ -408,10 +411,10 @@ function openBoardContextMenu(ev, boardObj) {
         state.activeBoardId = Number(boardObj.id);
         if (state.activeTab !== "tasks") {
           switchTab("tasks");
-        } else {
-          await loadBoardsAndTasks(boardObj.id);
         }
-        setTimeout(() => $("#btn-toggle-edit-board")?.click(), 80);
+        await loadBoardsAndTasks(boardObj.id);
+        populateProjectSelects();
+        toggleInlineForm("#form-edit-board", "#btn-toggle-edit-board", true);
       },
     },
     {
@@ -433,23 +436,42 @@ function openBoardContextMenu(ev, boardObj) {
   ];
   if (!isMain) {
     items.push({ sep: true });
-    items.push({
-      label: "Arsipkan Board",
-      onClick: async () => {
-        try {
-          await apiFetch(`/api/boards/${boardObj.id}`, {
-            method: "PATCH",
-            body: JSON.stringify({ archived: true }),
-          });
-          showToast(`Board "${boardObj.name}" diarsipkan.`);
-          const fallbackId = Number(state.activeBoardId) === Number(boardObj.id) ? 1 : state.activeBoardId;
-          await refreshState();
-          await loadBoardsAndTasks(fallbackId);
-        } catch (err) {
-          showToast(err.message);
-        }
-      },
-    });
+    if (boardObj.archived) {
+      items.push({
+        label: "Pulihkan Board",
+        onClick: async () => {
+          try {
+            await apiFetch(`/api/boards/${boardObj.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ archived: false }),
+            });
+            showToast(`Board "${boardObj.name}" dipulihkan.`);
+            await refreshState();
+            await loadBoardsAndTasks(state.activeBoardId);
+          } catch (err) {
+            showToast(err.message);
+          }
+        },
+      });
+    } else {
+      items.push({
+        label: "Arsipkan Board",
+        onClick: async () => {
+          try {
+            await apiFetch(`/api/boards/${boardObj.id}`, {
+              method: "PATCH",
+              body: JSON.stringify({ archived: true }),
+            });
+            showToast(`Board "${boardObj.name}" diarsipkan.`);
+            const fallbackId = Number(state.activeBoardId) === Number(boardObj.id) ? (state.defaultBoardId || null) : state.activeBoardId;
+            await refreshState();
+            await loadBoardsAndTasks(fallbackId);
+          } catch (err) {
+            showToast(err.message);
+          }
+        },
+      });
+    }
     const tCount = Number(boardObj.task_count || 0);
     items.push({
       label: "Hapus Board",
@@ -492,14 +514,31 @@ function formatBytesCompact(bytes) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+function formatRelativeTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  const diffSec = Math.floor((Date.now() - d.getTime()) / 1000);
+  if (diffSec < 45) return "Baru saja";
+  const m = Math.floor(diffSec / 60);
+  if (m < 60) return `${m} mnt lalu`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} jam lalu`;
+  const days = Math.floor(h / 24);
+  if (days < 30) return `${days} hari lalu`;
+  return d.toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" });
+}
+
 function getBoardSpStats(boardObj) {
   const totalTasks = Number(boardObj?.task_count || 0);
   const cc = boardObj?.column_counts || {};
   const doneTasks = Number(boardObj?.done_count ?? cc.done ?? 0);
   const runningTasks = Number(boardObj?.running_count ?? cc.in_progress ?? 0);
-  const hasSp = boardObj?.total_sp !== undefined && boardObj?.total_sp !== null && Number(boardObj.total_sp) > 0;
-  const totalSp = hasSp ? Number(boardObj.total_sp) : 0;
-  const doneSp = hasSp ? Number(boardObj.done_sp || 0) : 0;
+  const spTotalRaw = boardObj?.story_points_total ?? boardObj?.total_sp;
+  const spDoneRaw = boardObj?.story_points_done ?? boardObj?.done_sp;
+  const hasSp = spTotalRaw !== undefined && spTotalRaw !== null && Number(spTotalRaw) > 0;
+  const totalSp = hasSp ? Number(spTotalRaw) : 0;
+  const doneSp = hasSp ? Number(spDoneRaw || 0) : 0;
   const pct = hasSp
     ? Math.min(100, Math.round((doneSp / Math.max(1, totalSp)) * 100))
     : totalTasks > 0
@@ -508,11 +547,36 @@ function getBoardSpStats(boardObj) {
   return { totalTasks, doneTasks, runningTasks, hasSp, totalSp, doneSp, pct };
 }
 
+function getBoardLifecycle(b) {
+  if (!b) return "active";
+  if (b.lifecycle_state) return String(b.lifecycle_state);
+  if (b.archived) return "archived";
+  const { totalTasks, doneTasks } = getBoardSpStats(b);
+  if (totalTasks > 0 && doneTasks >= totalTasks) return "completed";
+  return "active";
+}
+
+function isBoardCompleted(b) {
+  return getBoardLifecycle(b) === "completed";
+}
+
+function isBoardActive(b) {
+  return getBoardLifecycle(b) === "active";
+}
+
+function getBoardActivityTs(b) {
+  const raw = b?.last_activity_at || b?.updated_at || b?.created_at || "";
+  const ms = raw ? new Date(raw).getTime() : 0;
+  return Number.isNaN(ms) ? 0 : ms;
+}
+
 function renderSidebarProjectTree() {
-  const activeBoards = (state.boards || []).filter((b) => !b.archived);
+  const allBoards = Array.isArray(state.boards) ? state.boards : [];
+  const activeBoards = allBoards.filter(isBoardActive);
   const currentBoard =
-    (state.boards || []).find((b) => Number(b.id) === Number(state.activeBoardId)) ||
+    allBoards.find((b) => Number(b.id) === Number(state.activeBoardId)) ||
     activeBoards[0] ||
+    allBoards[0] ||
     null;
 
   // Update clean compact "Board Aktif" card in the sidebar
@@ -529,10 +593,14 @@ function renderSidebarProjectTree() {
         ? `${currentBoard.name} (${currentBoard.phase_label})`
         : currentBoard.name || `Board #${currentBoard.id}`;
     }
-    const { totalTasks, runningTasks } = getBoardSpStats(currentBoard);
+    const { totalTasks, doneTasks, runningTasks } = getBoardSpStats(currentBoard);
     if (cntEl) {
       cntEl.textContent =
-        runningTasks > 0 ? `${runningTasks} aktif / ${totalTasks} task` : `${totalTasks} task`;
+        isBoardCompleted(currentBoard)
+          ? `Selesai ${doneTasks}/${totalTasks}`
+          : runningTasks > 0
+            ? `${runningTasks} aktif / ${totalTasks} task`
+            : `${totalTasks} task`;
     }
   } else {
     if (projEl) projEl.textContent = "Tanpa project";
@@ -540,7 +608,7 @@ function renderSidebarProjectTree() {
     if (cntEl) cntEl.textContent = "0 task";
   }
 
-  // Update nav badge for Project & Board tab
+  // Update nav badge for Project & Board tab with TRUE active board count
   const projBadge = $("#tab-projects-count");
   if (projBadge) {
     if (activeBoards.length > 0) {
@@ -558,9 +626,28 @@ function renderSidebarProjectTree() {
 
 function createProjectBoardCard(b) {
   const isCurrent = !state.activeProjectFilterId && Number(b.id) === Number(state.activeBoardId);
+  const completed = isBoardCompleted(b);
   const card = document.createElement("article");
-  card.className = `proj-board-card${isCurrent ? " is-active" : ""}`;
+  card.className = `proj-board-card${isCurrent ? " is-active" : ""}${completed ? " is-completed" : ""}`;
+  card.tabIndex = 0;
   card.addEventListener("contextmenu", (ev) => openBoardContextMenu(ev, b));
+  const openThisBoard = () => {
+    state.activeProjectFilterId = null;
+    state.activeBoardId = Number(b.id);
+    try { localStorage.setItem("relayswitcher_board_id", String(state.activeBoardId)); } catch { /* ignore */ }
+    switchTab("tasks");
+  };
+  card.addEventListener("click", (ev) => {
+    if (ev.target.closest("button, a")) return;
+    openThisBoard();
+  });
+  card.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      if (ev.target !== card) return;
+      ev.preventDefault();
+      openThisBoard();
+    }
+  });
 
   const head = document.createElement("div");
   head.className = "proj-board-head";
@@ -588,6 +675,13 @@ function createProjectBoardCard(b) {
     phaseChip.textContent = b.phase_label;
     badges.appendChild(phaseChip);
   }
+  if (completed) {
+    const doneChip = document.createElement("span");
+    doneChip.className = "chip";
+    doneChip.dataset.tone = "ok";
+    doneChip.textContent = "Selesai";
+    badges.appendChild(doneChip);
+  }
   if (b.pinned) {
     const pinChip = document.createElement("span");
     pinChip.className = "chip";
@@ -602,7 +696,7 @@ function createProjectBoardCard(b) {
     badges.appendChild(archChip);
   }
   const { totalTasks, doneTasks, runningTasks, hasSp, totalSp, doneSp, pct } = getBoardSpStats(b);
-  if (runningTasks > 0) {
+  if (!completed && runningTasks > 0) {
     const runChip = document.createElement("span");
     runChip.className = "chip";
     runChip.dataset.tone = "warn";
@@ -624,31 +718,29 @@ function createProjectBoardCard(b) {
   const track = document.createElement("div");
   track.className = "progress-track";
   const fill = document.createElement("div");
-  fill.className = "progress-fill";
-  fill.style.width = `${pct}%`;
+  fill.className = `progress-fill${completed ? " is-complete" : ""}`;
+  fill.style.width = `${completed ? 100 : pct}%`;
   track.appendChild(fill);
   const stats = document.createElement("div");
   stats.className = "proj-board-stats";
   const leftStat = document.createElement("span");
   leftStat.textContent = hasSp ? `${doneSp}/${totalSp} SP` : `${doneTasks}/${totalTasks} selesai`;
   const rightStat = document.createElement("span");
-  rightStat.textContent = `${totalTasks} task (${pct}%)`;
+  rightStat.textContent = `${totalTasks} task (${completed ? 100 : pct}%)`;
   stats.append(leftStat, rightStat);
   progWrap.append(track, stats);
   card.appendChild(progWrap);
 
   const foot = document.createElement("div");
   foot.className = "proj-board-foot";
-  const openBtn = document.createElement("button");
-  openBtn.type = "button";
-  openBtn.className = isCurrent ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
-  openBtn.textContent = isCurrent ? "Board Aktif" : "Buka Board";
-  openBtn.addEventListener("click", () => {
-    state.activeProjectFilterId = null;
-    state.activeBoardId = Number(b.id);
-    switchTab("tasks");
-  });
-  foot.appendChild(openBtn);
+  const relTs = formatRelativeTime(b.last_activity_at || b.updated_at || b.created_at);
+  if (relTs) {
+    const recEl = document.createElement("span");
+    recEl.className = "proj-board-recency";
+    recEl.textContent = completed ? `Tuntas ${relTs}` : `Diubah ${relTs}`;
+    recEl.title = String(b.last_activity_at || b.updated_at || "");
+    foot.appendChild(recEl);
+  }
 
   if (b.archived) {
     const unarchBtn = document.createElement("button");
@@ -670,6 +762,13 @@ function createProjectBoardCard(b) {
       }
     });
     foot.appendChild(unarchBtn);
+  } else {
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = isCurrent ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
+    openBtn.textContent = isCurrent ? "Board Aktif" : "Buka";
+    openBtn.addEventListener("click", openThisBoard);
+    foot.appendChild(openBtn);
   }
   card.appendChild(foot);
   return card;
@@ -681,24 +780,39 @@ function renderProjectsDirectory() {
 
   const allBoards = Array.isArray(state.boards) ? state.boards : [];
   const projects = Array.isArray(state.projects) ? state.projects : [];
-  const activeBoards = allBoards.filter((b) => !b.archived);
-  const pinnedBoards = activeBoards.filter((b) => Boolean(b.pinned));
+  const activeBoards = allBoards.filter(isBoardActive);
+  const completedBoards = allBoards.filter(isBoardCompleted);
+  const pinnedBoards = allBoards.filter((b) => !b.archived && Boolean(b.pinned));
   const archivedBoards = allBoards.filter((b) => Boolean(b.archived));
-  const totalTasks = activeBoards.reduce((s, b) => s + Number(b.task_count || 0), 0);
-  const totalRunning = activeBoards.reduce((s, b) => s + getBoardSpStats(b).runningTasks, 0);
+  const totalTasks = allBoards.filter((b) => !b.archived).reduce((s, b) => s + Number(b.task_count || 0), 0);
+  const boardInProgressSum = allBoards
+    .filter((b) => !b.archived)
+    .reduce((s, b) => s + Number(b?.column_counts?.in_progress ?? b?.running_count ?? 0), 0);
+  const totalRunning = Math.max(boardInProgressSum, Number(state.data?.tasks?.in_progress || 0));
 
-  if ($("#proj-metric-projects")) $("#proj-metric-projects").textContent = String(projects.length);
+  const isProjCompleted = (p) => {
+    if (p.lifecycle_state) return p.lifecycle_state === "completed";
+    const pBoards = allBoards.filter((b) => Number(b.project_id) === Number(p.id) && !b.archived);
+    return pBoards.length > 0 && pBoards.every(isBoardCompleted);
+  };
+  const activeProjectsCount = projects.filter((p) => !isProjCompleted(p)).length;
+
+  if ($("#proj-metric-projects")) $("#proj-metric-projects").textContent = String(activeProjectsCount);
+  if ($("#proj-metric-projects-sub")) $("#proj-metric-projects-sub").textContent = `${projects.length} total project`;
   if ($("#proj-metric-boards")) $("#proj-metric-boards").textContent = String(activeBoards.length);
-  if ($("#proj-metric-pinned")) $("#proj-metric-pinned").textContent = `${pinnedBoards.length} dipin`;
+  if ($("#proj-metric-pinned")) $("#proj-metric-pinned").textContent = `${pinnedBoards.length} dipin | ${completedBoards.length} selesai`;
   if ($("#proj-metric-running")) $("#proj-metric-running").textContent = String(totalRunning);
   if ($("#proj-metric-tasks")) $("#proj-metric-tasks").textContent = `${totalTasks} total task`;
-  if ($("#proj-metric-archived")) $("#proj-metric-archived").textContent = String(archivedBoards.length);
+  if ($("#proj-metric-completed")) $("#proj-metric-completed").textContent = String(completedBoards.length);
+  if ($("#proj-metric-archived-sub")) $("#proj-metric-archived-sub").textContent = `${archivedBoards.length} arsip`;
 
   const q = (state.projectsSearch || "").trim().toLowerCase();
   const f = state.projectsFilter || "active";
 
   const boardMatchesFilter = (b) => {
-    if (f === "active" && b.archived) return false;
+    const lc = getBoardLifecycle(b);
+    if (f === "active" && lc !== "active") return false;
+    if (f === "completed" && lc !== "completed") return false;
     if (f === "pinned" && (b.archived || !b.pinned)) return false;
     if (f === "archived" && !b.archived) return false;
     if (!q) return true;
@@ -707,21 +821,64 @@ function renderProjectsDirectory() {
     return hay.includes(q);
   };
 
+  const sortBoardsRecency = (list) =>
+    list.slice().sort((a, b) => {
+      if (Boolean(a.pinned) !== Boolean(b.pinned)) return a.pinned ? -1 : 1;
+      const diff = getBoardActivityTs(b) - getBoardActivityTs(a);
+      if (diff !== 0) return diff;
+      return Number(b.id) - Number(a.id);
+    });
+
   host.innerHTML = "";
   const groups = [];
   for (const p of projects) {
-    const pBoards = allBoards.filter((b) => Number(b.project_id) === Number(p.id) && boardMatchesFilter(b));
+    const pAllUnarch = allBoards.filter((b) => Number(b.project_id) === Number(p.id) && !b.archived);
+    const pActive = sortBoardsRecency(pAllUnarch.filter(isBoardActive));
+    const pDone = sortBoardsRecency(pAllUnarch.filter(isBoardCompleted));
+    const pBoards = sortBoardsRecency(allBoards.filter((b) => Number(b.project_id) === Number(p.id) && boardMatchesFilter(b)));
     const projMatches = !q || `${p.name || ""} ${p.description || ""}`.toLowerCase().includes(q);
-    if (pBoards.length || (f === "all" && projMatches) || (f === "active" && !q)) {
-      groups.push({ project: p, name: p.name, desc: p.description || "", boards: pBoards });
+    if (pBoards.length || (f === "all" && projMatches)) {
+      const latestTs = Math.max(
+        p.last_activity_at ? new Date(p.last_activity_at).getTime() : 0,
+        ...pAllUnarch.map(getBoardActivityTs)
+      );
+      groups.push({
+        project: p,
+        name: p.name,
+        desc: p.description || "",
+        boards: pBoards,
+        activeBoards: pActive,
+        doneBoards: pDone,
+        allUnarchCount: pAllUnarch.length,
+        isCompleted: isProjCompleted(p),
+        latestTs: Number.isNaN(latestTs) ? 0 : latestTs,
+      });
     }
   }
-  const ungrouped = allBoards.filter(
-    (b) => (b.project_id === null || b.project_id === undefined || b.project_id === "") && boardMatchesFilter(b)
+  const ungrouped = sortBoardsRecency(
+    allBoards.filter(
+      (b) => (b.project_id === null || b.project_id === undefined || b.project_id === "") && boardMatchesFilter(b)
+    )
   );
   if (ungrouped.length) {
-    groups.push({ project: null, name: "Tanpa Project", desc: "Board yang belum dikelompokkan ke project.", boards: ungrouped });
+    groups.push({
+      project: null,
+      name: "Tanpa Project",
+      desc: "Board yang belum dikelompokkan ke project.",
+      boards: ungrouped,
+      activeBoards: ungrouped.filter(isBoardActive),
+      doneBoards: ungrouped.filter(isBoardCompleted),
+      allUnarchCount: ungrouped.length,
+      isCompleted: ungrouped.length > 0 && ungrouped.every(isBoardCompleted),
+      latestTs: Math.max(0, ...ungrouped.map(getBoardActivityTs)),
+    });
   }
+
+  // Active projects first, then most recently updated
+  groups.sort((a, b) => {
+    if (a.isCompleted !== b.isCompleted) return a.isCompleted ? 1 : -1;
+    return b.latestTs - a.latestTs;
+  });
 
   if (!groups.length) {
     const empty = document.createElement("div");
@@ -750,10 +907,27 @@ function renderProjectsDirectory() {
     const h3 = document.createElement("h3");
     h3.className = "proj-section-title";
     h3.textContent = g.name;
+    titleRow.appendChild(h3);
+
+    if (g.isCompleted) {
+      const doneChip = document.createElement("span");
+      doneChip.className = "chip";
+      doneChip.dataset.tone = "ok";
+      doneChip.textContent = "Selesai";
+      titleRow.appendChild(doneChip);
+    }
+
     const countChip = document.createElement("span");
     countChip.className = "chip";
     countChip.textContent = `${g.boards.length} board`;
-    titleRow.append(h3, countChip);
+    titleRow.appendChild(countChip);
+
+    if (g.project && g.allUnarchCount > 0) {
+      const sumChip = document.createElement("span");
+      sumChip.className = "chip";
+      sumChip.textContent = `${g.doneBoards.length}/${g.allUnarchCount} selesai`;
+      titleRow.appendChild(sumChip);
+    }
 
     const pRun = g.boards.reduce((s, b) => s + getBoardSpStats(b).runningTasks, 0);
     if (pRun > 0) {
@@ -762,6 +936,13 @@ function renderProjectsDirectory() {
       rChip.dataset.tone = "warn";
       rChip.textContent = `${pRun} task berjalan`;
       titleRow.appendChild(rChip);
+    }
+
+    if (g.latestTs > 0) {
+      const recChip = document.createElement("span");
+      recChip.className = "proj-board-recency";
+      recChip.textContent = formatRelativeTime(new Date(g.latestTs).toISOString());
+      titleRow.appendChild(recChip);
     }
     info.appendChild(titleRow);
 
@@ -812,12 +993,32 @@ function renderProjectsDirectory() {
     sec.appendChild(head);
 
     if (g.boards.length) {
+      const projKey = g.project ? `p-${g.project.id}` : "p-none";
+      const showDoneSplit = f === "all" && g.doneBoards.length > 0 && g.activeBoards.length > 0;
+      const doneExpanded = state.expandedCompletedProjects.has(projKey);
+      const visibleBoards = showDoneSplit && !doneExpanded ? g.boards.filter((b) => !isBoardCompleted(b)) : g.boards;
+
       const grid = document.createElement("div");
       grid.className = "proj-boards-grid";
-      for (const b of g.boards) {
+      for (const b of visibleBoards) {
         grid.appendChild(createProjectBoardCard(b));
       }
       sec.appendChild(grid);
+
+      if (showDoneSplit) {
+        const toggleDoneBtn = document.createElement("button");
+        toggleDoneBtn.type = "button";
+        toggleDoneBtn.className = "proj-completed-toggle";
+        toggleDoneBtn.textContent = doneExpanded
+          ? `Sembunyikan ${g.doneBoards.length} board selesai`
+          : `Tampilkan ${g.doneBoards.length} board selesai`;
+        toggleDoneBtn.addEventListener("click", () => {
+          if (state.expandedCompletedProjects.has(projKey)) state.expandedCompletedProjects.delete(projKey);
+          else state.expandedCompletedProjects.add(projKey);
+          renderProjectsDirectory();
+        });
+        sec.appendChild(toggleDoneBtn);
+      }
     } else {
       const emptyB = document.createElement("div");
       emptyB.className = "proj-board-empty";
@@ -2440,6 +2641,13 @@ function scheduleBoardRefresh() {
     await refreshState();
     if (state.activeTab === "tasks") {
       await loadBoardsAndTasks(state.activeBoardId);
+    } else if (state.activeTab === "projects") {
+      try {
+        const bRes = await apiFetch("/api/boards");
+        if (Array.isArray(bRes?.boards)) state.boards = bRes.boards;
+      } catch { /* ignore */ }
+      renderSidebarProjectTree();
+      renderProjectsDirectory();
     }
   }, 150);
 }
@@ -3089,7 +3297,8 @@ function normalizeColumnKey(task) {
 }
 
 function getFilteredTasks() {
-  return state.tasks.filter((task) => {
+  const prioRank = { critical: 0, high: 1, normal: 2, low: 3 };
+  const list = state.tasks.filter((task) => {
     if (state.priorityFilter !== "all" && (task.priority || "normal") !== state.priorityFilter) {
       return false;
     }
@@ -3101,10 +3310,23 @@ function getFilteredTasks() {
     }
     if (state.searchFilter) {
       const q = state.searchFilter.toLowerCase();
-      const hay = `#${task.id} ${task.title || ""} ${task.feature_tag || ""} ${task.assigned_agent || ""}`.toLowerCase();
+      const hay = `#${task.id} ${task.ticket_key || ""} ${task.board_name || ""} ${task.board_phase || ""} ${task.title || ""} ${task.feature_tag || ""} ${task.assigned_agent || ""}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
+  });
+  const mode = state.taskSort || "updated";
+  return list.slice().sort((a, b) => {
+    if (mode === "priority") {
+      const pa = prioRank[(a.priority || "normal").toLowerCase()] ?? 9;
+      const pb = prioRank[(b.priority || "normal").toLowerCase()] ?? 9;
+      if (pa !== pb) return pa - pb;
+    }
+    if (mode === "id") return Number(b.id) - Number(a.id);
+    const ta = a.updated_at ? new Date(a.updated_at).getTime() : 0;
+    const tb = b.updated_at ? new Date(b.updated_at).getTime() : 0;
+    if (tb !== ta) return tb - ta;
+    return Number(b.id) - Number(a.id);
   });
 }
 
@@ -3116,12 +3338,15 @@ async function loadBoardsAndTasks(preferBoardId = null) {
     const bRes = await apiFetch("/api/boards");
     const boards = Array.isArray(bRes.boards) ? bRes.boards : [];
     state.boards = boards;
+    if (bRes.default_board_id) state.defaultBoardId = Number(bRes.default_board_id);
 
     if (preferBoardId !== null && boards.some((b) => Number(b.id) === Number(preferBoardId))) {
       state.activeBoardId = Number(preferBoardId);
     } else if (boards.length && !boards.some((b) => Number(b.id) === Number(state.activeBoardId))) {
-      state.activeBoardId = Number(boards[0].id);
+      const fallback = state.defaultBoardId || Number(boards.find(isBoardActive)?.id || boards[0].id);
+      state.activeBoardId = Number(fallback);
     }
+    try { localStorage.setItem("relayswitcher_board_id", String(state.activeBoardId)); } catch { /* ignore */ }
 
     state.activeBoard = boards.find((b) => Number(b.id) === Number(state.activeBoardId)) || boards[0] || null;
     renderBoardSelector();
@@ -3173,9 +3398,12 @@ async function loadBoardsAndTasks(preferBoardId = null) {
 }
 
 function switchToBoard(boardId) {
-  const nextId = Number(boardId) || 1;
-  if (Number(state.activeBoardId) === nextId) return;
+  const nextId = Number(boardId) || state.defaultBoardId || 1;
+  const wasScoped = Boolean(state.activeProjectFilterId);
+  state.activeProjectFilterId = null;
+  if (!wasScoped && Number(state.activeBoardId) === nextId) return;
   state.activeBoardId = nextId;
+  try { localStorage.setItem("relayswitcher_board_id", String(nextId)); } catch { /* ignore */ }
   state.roleFilter = "";
   state.featureFilter = "";
   if ($("#filter-role")) $("#filter-role").value = "";
@@ -3184,9 +3412,16 @@ function switchToBoard(boardId) {
 }
 
 function getOrderedBoards(boards) {
-  const active = boards.filter((b) => !b.archived);
+  const active = boards.filter(isBoardActive);
+  const completed = boards.filter(isBoardCompleted);
   const archived = boards.filter((b) => Boolean(b.archived));
-  return { active, pinned: active.filter((b) => Boolean(b.pinned)), archived };
+  return {
+    active,
+    completed,
+    pinned: boards.filter((b) => !b.archived && Boolean(b.pinned)),
+    archived,
+    all: boards,
+  };
 }
 
 function pickQuickBoards(activeBoards, activeBoardId, maxCount = 4) {
@@ -3325,13 +3560,15 @@ function renderBoardPickerList() {
   if (!listEl) return;
 
   const boards = state.boards || [];
-  const { active, pinned, archived } = getOrderedBoards(boards);
+  const { active, completed, pinned, archived, all } = getOrderedBoards(boards);
 
   const totalEl = $("#board-picker-total");
   if (totalEl) totalEl.textContent = `${boards.length} board`;
   if ($("#bp-count-active")) $("#bp-count-active").textContent = String(active.length);
+  if ($("#bp-count-completed")) $("#bp-count-completed").textContent = String(completed.length);
   if ($("#bp-count-pinned")) $("#bp-count-pinned").textContent = String(pinned.length);
   if ($("#bp-count-archived")) $("#bp-count-archived").textContent = String(archived.length);
+  if ($("#bp-count-all")) $("#bp-count-all").textContent = String(all.length);
 
   for (const tabBtn of $$(".bp-tab")) {
     const activeTab = tabBtn.dataset.bpTab === state.boardPickerTab;
@@ -3340,8 +3577,10 @@ function renderBoardPickerList() {
   }
 
   let pool = active;
-  if (state.boardPickerTab === "pinned") pool = pinned;
+  if (state.boardPickerTab === "completed") pool = completed;
+  else if (state.boardPickerTab === "pinned") pool = pinned;
   else if (state.boardPickerTab === "archived") pool = archived;
+  else if (state.boardPickerTab === "all") pool = all;
 
   const q = (state.boardPickerQuery || "").trim().toLowerCase();
   const filtered = q
@@ -3657,9 +3896,19 @@ function renderGoalBar() {
   const trackEl = $("#board-sp-track");
   const fillEl = $("#board-sp-fill");
 
-  const goal = (state.activeBoard?.goal || "").trim();
-  goalEl.textContent = goal || "Belum ada goal untuk board ini.";
-  goalEl.title = goal || "";
+  const editBoardBtn = $("#btn-toggle-edit-board");
+  if (state.activeProjectFilterId) {
+    const proj = (state.projects || []).find((p) => Number(p.id) === Number(state.activeProjectFilterId));
+    const goal = (proj?.description || `Seluruh task lintas board di project ${proj?.name || ""}`).trim();
+    goalEl.textContent = goal;
+    goalEl.title = goal;
+    if (editBoardBtn) editBoardBtn.hidden = true;
+  } else {
+    const goal = (state.activeBoard?.goal || "").trim();
+    goalEl.textContent = goal || "Belum ada goal untuk board ini.";
+    goalEl.title = goal || "";
+    if (editBoardBtn) editBoardBtn.hidden = false;
+  }
 
   let totalSp = 0;
   let doneSp = 0;
@@ -3690,6 +3939,9 @@ function renderBoardContent() {
   const rolesWrap = $("#roles-view");
   const listEl = $("#tasks-list");
 
+  const densityBtn = $("#btn-toggle-density");
+  if (densityBtn) densityBtn.hidden = state.taskViewMode === "list";
+
   const allCount = state.tasks.length;
   const filtered = getFilteredTasks();
 
@@ -3701,7 +3953,7 @@ function renderBoardContent() {
     listEl.hidden = true;
     $("#tasks-empty-title").textContent = "Belum ada task di board ini";
     $("#tasks-empty-desc").textContent =
-      "Buat task pertama langsung dari tombol di bawah atau kirim perintah dari Gemini lewat Relay.";
+      "Buat task pertama langsung dari tombol di bawah atau kirim perintah dari Gemini lewat RelaySwitcher.";
     return;
   }
 
@@ -3834,8 +4086,10 @@ function renderRolesView(tasks) {
 }
 
 function createKanbanCard(task, options = {}) {
+  const colKeyCard = normalizeColumnKey(task);
+  const isDoneCard = colKeyCard === "done" || String(task.status || "").toLowerCase() === "done";
   const card = document.createElement("article");
-  card.className = "kcard";
+  card.className = `kcard${isDoneCard ? " is-done" : ""}`;
   card.draggable = !options.showColumnBadge;
   card.tabIndex = 0;
   card.dataset.taskId = String(task.id);
@@ -3890,8 +4144,15 @@ function createKanbanCard(task, options = {}) {
 
   card.append(top, titleEl);
 
-  // Tags row: Role badge, Deal status chip, Feature tag, Blocked dependency
+  // Tags row: Role badge, Board/Phase chip (in Project Scope), Deal status chip, Feature tag, Blocked dependency
   const tags = [];
+  if (state.activeProjectFilterId && (task.board_phase || task.board_name)) {
+    const bc = document.createElement("span");
+    bc.className = "ktag ktag-board";
+    bc.textContent = task.board_phase || task.board_name;
+    bc.title = [task.board_name, task.board_phase].filter(Boolean).join(" - ");
+    tags.push(bc);
+  }
   const roleMeta = getRoleMeta(task.assigned_agent);
   if (roleMeta) {
     const rb = document.createElement("span");
@@ -4060,6 +4321,19 @@ function createKanbanCard(task, options = {}) {
     }
   }
 
+  // Recency footer on every card (scannable age & done marker)
+  const relAge = formatRelativeTime(task.updated_at || task.created_at);
+  if (relAge) {
+    const foot = document.createElement("div");
+    foot.className = "kcard-footer";
+    const rec = document.createElement("span");
+    rec.className = "kcard-recency";
+    rec.textContent = isDoneCard ? `Selesai · ${relAge}` : `Diperbarui ${relAge}`;
+    rec.title = String(task.updated_at || task.created_at || "");
+    foot.appendChild(rec);
+    card.appendChild(foot);
+  }
+
   card.addEventListener("click", () => openInspector(task.id));
   card.addEventListener("keydown", (ev) => {
     if (ev.key === "Enter" || ev.key === " ") {
@@ -4135,7 +4409,7 @@ function renderKanbanBoard(tasks) {
       meta.appendChild(spSum);
     }
 
-    if (col.key === "in_progress" || col.key === "review") {
+    if (!state.activeProjectFilterId && (col.key === "in_progress" || col.key === "review")) {
       const limit = col.key === "in_progress" ? wipInProgress : wipReview;
       const wip = document.createElement("span");
       wip.className = "wip-pill";
@@ -4209,13 +4483,43 @@ function renderListView(tasks) {
 
     const idSpan = document.createElement("span");
     idSpan.className = "task-id";
-    idSpan.textContent = `#${task.id}`;
+    idSpan.textContent = task.ticket_key || `#${task.id}`;
+    if (task.ticket_key && task.ticket_key !== `#${task.id}`) {
+      idSpan.title = `ID global #${task.id}`;
+    }
 
     const titleSpan = document.createElement("span");
     titleSpan.className = "task-title";
     titleSpan.textContent = task.title;
 
     main.append(idSpan, titleSpan);
+
+    if (state.activeProjectFilterId && (task.board_phase || task.board_name)) {
+      const bc = document.createElement("span");
+      bc.className = "ktag ktag-board";
+      bc.textContent = task.board_phase || task.board_name;
+      bc.title = [task.board_name, task.board_phase].filter(Boolean).join(" - ");
+      main.appendChild(bc);
+    }
+
+    const listRole = getRoleMeta(task.assigned_agent);
+    if (listRole) {
+      const rb = document.createElement("span");
+      rb.className = "role-badge";
+      rb.dataset.tone = listRole.tone || "slate";
+      rb.textContent = listRole.short_label || listRole.label;
+      main.appendChild(rb);
+    }
+
+    const listSubTotal = Number(task.subtask_total) || (Array.isArray(task.subtasks) ? task.subtasks.length : 0);
+    if (listSubTotal > 0) {
+      const listSubDone = Number(task.subtask_done) || (Array.isArray(task.subtasks) ? task.subtasks.filter((s) => s.done).length : 0);
+      const subChip = document.createElement("span");
+      subChip.className = "chip";
+      if (listSubDone === listSubTotal) subChip.dataset.tone = "ok";
+      subChip.textContent = `${listSubDone}/${listSubTotal}`;
+      main.appendChild(subChip);
+    }
 
     if (task.model_resolved || task.model_tier) {
       const mt = document.createElement("span");
@@ -4266,7 +4570,8 @@ function renderListView(tasks) {
 
     const timeSpan = document.createElement("span");
     timeSpan.className = "task-time";
-    timeSpan.textContent = formatShortTime(task.updated_at);
+    timeSpan.textContent = formatRelativeTime(task.updated_at) || formatShortTime(task.updated_at);
+    timeSpan.title = String(task.updated_at || "");
     meta.appendChild(timeSpan);
 
     btn.append(main, meta);
@@ -5059,6 +5364,7 @@ function renderSkillsCatalog() {
 
 function switchTab(tabName) {
   state.activeTab = tabName;
+  try { localStorage.setItem("relayswitcher_active_tab", tabName); } catch { /* ignore */ }
   const navTabs = $$('.sidebar [role="tab"]');
   navTabs.forEach((btn) => {
     const active = btn.dataset.tab === tabName;
@@ -5067,6 +5373,11 @@ function switchTab(tabName) {
     if (active && btn.dataset.pageTitle) {
       $("#page-title").textContent = btn.dataset.pageTitle;
     }
+  });
+  // Context-aware topbar buttons
+  $$("#header-actions [data-hdr-tabs]").forEach((el) => {
+    const allowed = String(el.dataset.hdrTabs || "").split(",").map((s) => s.trim());
+    el.hidden = !allowed.includes(tabName);
   });
   $$(".tab-panel").forEach((panel) => {
     panel.hidden = panel.id !== `panel-${tabName}`;
@@ -5110,11 +5421,17 @@ function toggleInlineForm(formId, triggerId, show) {
   form.hidden = !next;
   trigger.setAttribute("aria-expanded", String(next));
   if (next) {
-    // Keep only one creator form open at a time
-    const otherForm = formId === "#form-new-board" ? "#form-new-task" : "#form-new-board";
-    const otherTrigger = formId === "#form-new-board" ? "#btn-toggle-new-task" : "#btn-toggle-new-board";
-    $(otherForm).hidden = true;
-    $(otherTrigger).setAttribute("aria-expanded", "false");
+    // Keep only one inline board/task form open at a time
+    const allForms = [
+      ["#form-new-board", "#btn-toggle-new-board"],
+      ["#form-edit-board", "#btn-toggle-edit-board"],
+      ["#form-new-task", "#btn-toggle-new-task"],
+    ];
+    for (const [fId, tId] of allForms) {
+      if (fId === formId) continue;
+      if ($(fId)) $(fId).hidden = true;
+      if ($(tId)) $(tId).setAttribute("aria-expanded", "false");
+    }
     const firstInput = form.querySelector("input, textarea, select");
     if (firstInput) firstInput.focus();
   }
@@ -5400,6 +5717,8 @@ function bindEvents() {
   }
   $("#btn-bp-new-board").addEventListener("click", () => {
     closeBoardPicker();
+    if (state.activeTab !== "tasks") switchTab("tasks");
+    populateProjectSelects();
     toggleInlineForm("#form-new-board", "#btn-toggle-new-board", true);
   });
 
@@ -5417,9 +5736,46 @@ function bindEvents() {
   window.addEventListener("scroll", closeSidebarContextMenu, true);
   window.addEventListener("resize", closeSidebarContextMenu);
 
-  // Sidebar v4.2 clean Board Aktif card + Full-Page Project & Board + OpenCode + Diagnostics
+  // Sidebar v4.2 clean Board Aktif card opens active board in Task Board
   $("#sidebar-active-board-card")?.addEventListener("click", () => {
-    switchTab("projects");
+    state.activeProjectFilterId = null;
+    switchTab("tasks");
+  });
+  // Context-aware topbar buttons
+  $("#btn-hdr-new-project")?.addEventListener("click", () => {
+    openCrudDialog({
+      mode: "create_project",
+      title: "Buat Project Baru",
+      nameLabel: "Nama Project",
+      namePlaceholder: "Contoh: ERP Apps",
+      showDescription: true,
+      confirmLabel: "Buat Project",
+    });
+  });
+  $("#btn-hdr-new-board")?.addEventListener("click", () => {
+    state.activeProjectFilterId = null;
+    switchTab("tasks");
+    populateProjectSelects();
+    toggleInlineForm("#form-new-board", "#btn-toggle-new-board", true);
+  });
+  $("#btn-hdr-switch-board")?.addEventListener("click", () => {
+    if (state.boardPickerOpen) closeBoardPicker();
+    else openBoardPicker();
+  });
+  $("#btn-hdr-new-task")?.addEventListener("click", () => {
+    toggleInlineForm("#form-new-task", "#btn-toggle-new-task", true);
+  });
+  $("#btn-hdr-oc-refresh")?.addEventListener("click", () => loadOpenCodeOverview(false));
+  $("#btn-hdr-oc-sync")?.addEventListener("click", async () => {
+    await loadOpenCodeOverview(true);
+    showToast("Daftar model free-tier OpenCode disinkronkan.");
+  });
+  $("#btn-hdr-skills-refresh")?.addEventListener("click", () => $("#btn-refresh-skills")?.click());
+  $("#btn-hdr-check-update")?.addEventListener("click", () => checkAppUpdate(true));
+  $("#filter-sort")?.addEventListener("change", (ev) => {
+    state.taskSort = ev.target.value || "updated";
+    try { localStorage.setItem("relayswitcher_task_sort", state.taskSort); } catch { /* ignore */ }
+    renderBoardContent();
   });
   $("#btn-sidebar-board-search")?.addEventListener("click", () => {
     if (state.boardPickerOpen) closeBoardPicker();
@@ -5914,6 +6270,7 @@ function bindEvents() {
 
   $("#btn-toggle-density")?.addEventListener("click", () => {
     state.compactMode = !state.compactMode;
+    try { localStorage.setItem("relayswitcher_compact", state.compactMode ? "1" : "0"); } catch { /* ignore */ }
     const btn = $("#btn-toggle-density");
     if (btn) {
       btn.classList.toggle("is-active", state.compactMode);
@@ -6270,6 +6627,25 @@ function bindEvents() {
 
 document.addEventListener("DOMContentLoaded", () => {
   bindEvents();
+  // Hydrate persisted toolbar/view preferences
+  if ($("#filter-sort")) $("#filter-sort").value = state.taskSort || "updated";
+  const densBtn = $("#btn-toggle-density");
+  if (densBtn) {
+    densBtn.classList.toggle("is-active", Boolean(state.compactMode));
+    densBtn.setAttribute("aria-pressed", String(Boolean(state.compactMode)));
+  }
+  $$(".view-btn").forEach((b) => {
+    const isSel = b.dataset.view === state.taskViewMode;
+    b.classList.toggle("is-selected", isSel);
+    b.setAttribute("aria-pressed", String(isSel));
+  });
+  const savedTab = (() => {
+    try { return localStorage.getItem("relayswitcher_active_tab") || ""; } catch { return ""; }
+  })();
+  const validTabs = ["connect", "projects", "tasks", "opencode", "logs", "skills", "settings"];
+  const initialTab = validTabs.includes(savedTab) ? savedTab : "connect";
+  switchTab(initialTab);
+
   loadRoles();
   refreshState();
   loadDependenciesStatus();
@@ -6277,6 +6653,10 @@ document.addEventListener("DOMContentLoaded", () => {
     .then((res) => {
       if (Array.isArray(res?.boards)) {
         state.boards = res.boards;
+        if (res.default_board_id) state.defaultBoardId = Number(res.default_board_id);
+        if (!state.activeBoardId || !state.boards.some((b) => Number(b.id) === Number(state.activeBoardId))) {
+          state.activeBoardId = state.defaultBoardId || Number(state.boards.find(isBoardActive)?.id || state.boards[0]?.id || 1);
+        }
         renderSidebarProjectTree();
       }
     })

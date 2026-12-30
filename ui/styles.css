@@ -57,6 +57,7 @@
 
   --border: #e4e7ec;
   --border-strong: #cfd5df;
+  --border-control: #8a94a6;
 
   --ink: #0f172a;
   --ink-secondary: #475467;
@@ -93,12 +94,13 @@
 html[data-theme="dark"] {
   --bg-canvas: #111214;
   --bg-sidebar: #141518;
-  --bg-surface: #18191d;
-  --bg-subtle: #202229;
-  --bg-input: #121317;
+  --bg-surface: #1b1d22;
+  --bg-subtle: #23262e;
+  --bg-input: #13151a;
 
-  --border: #262932;
-  --border-strong: #363a46;
+  --border: #2e323d;
+  --border-strong: #3e4352;
+  --border-control: #5c6578;
 
   --ink: #f4f5f7;
   --ink-secondary: #a3aab8;
@@ -1614,16 +1616,18 @@ html[data-theme="dark"] .ico-moon {
 }
 
 .kanban-col-empty {
+  flex-shrink: 0;
   padding: 14px 8px;
   text-align: center;
   font-size: 0.74rem;
   color: var(--ink-muted);
-  border: 1px dashed var(--border);
-  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-control);
 }
 
 /* Crisp macOS Kanban Card */
 .kcard {
+  flex-shrink: 0;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -1636,6 +1640,45 @@ html[data-theme="dark"] .ico-moon {
   overflow: hidden;
   cursor: pointer;
   transition: border-color 140ms var(--ease), background-color 140ms var(--ease), opacity 140ms var(--ease);
+}
+
+.kcard > * {
+  flex-shrink: 0;
+}
+
+.kcard.is-done {
+  background: var(--bg-input);
+  border-color: var(--border);
+}
+
+.kcard.is-done .kcard-title {
+  color: var(--ink-secondary);
+}
+
+.kcard-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+  font-size: 0.69rem;
+  color: var(--ink-muted);
+  min-width: 0;
+}
+
+.kcard-recency {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.ktag-board {
+  background: var(--bg-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border);
+  max-width: 100%;
 }
 
 .kcard:hover {
@@ -2647,7 +2690,7 @@ html[data-theme="dark"] .inspector-drawer {
   }
 }
 
-@media (max-width: 740px) {
+@media (max-width: 640px) {
   .app-frame {
     flex-direction: column;
   }
@@ -2989,6 +3032,7 @@ html[data-theme="dark"] .role-badge[data-tone="slate"] {
 }
 
 .kcard-sub-row {
+  flex-shrink: 0;
   appearance: none;
   width: 100%;
   min-width: 0;
@@ -3118,6 +3162,7 @@ html[data-theme="dark"] .role-badge[data-tone="slate"] {
 .board-tabs-strip {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 6px;
   max-width: 100%;
   overflow-x: auto;
@@ -3181,9 +3226,16 @@ html[data-theme="dark"] .board-tab-pill.is-active {
   display: flex;
   align-items: center;
   gap: 7px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: thin;
   padding-top: 10px;
+  padding-bottom: 2px;
   border-top: 1px solid var(--border);
+}
+
+.role-ownership-strip > * {
+  flex-shrink: 0;
 }
 
 .role-strip-label {
@@ -3428,6 +3480,7 @@ html[data-theme="dark"] .board-picker-dialog {
 }
 
 .board-picker-head {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3450,6 +3503,7 @@ html[data-theme="dark"] .board-picker-dialog {
 }
 
 .board-picker-search-wrap {
+  flex-shrink: 0;
   position: relative;
   padding: 10px 16px 8px;
 }
@@ -3483,11 +3537,13 @@ html[data-theme="dark"] .board-picker-dialog {
 }
 
 .board-picker-tabs {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 0 16px 10px;
   border-bottom: 1px solid var(--border);
+  overflow-x: auto;
 }
 
 .bp-tab {
@@ -3551,6 +3607,7 @@ html[data-theme="dark"] .board-picker-dialog {
 }
 
 .bp-item {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3662,6 +3719,7 @@ html[data-theme="dark"] .bp-item.is-active {
 }
 
 .board-picker-footer {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4233,6 +4291,7 @@ html[data-theme="dark"] .crud-dialog {
 }
 
 .skill-item-row {
+  flex-shrink: 0;
   padding: 7px 10px;
   border-bottom: 1px solid var(--border);
   display: flex;
@@ -4539,6 +4598,7 @@ html[data-theme="dark"] .crud-dialog {
 }
 
 .cap-model-row {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -4693,6 +4753,7 @@ html[data-theme="dark"] .crud-dialog {
   .sidebar-active-board-section,
   .sidebar-quota,
   .sidebar-gemini-quota,
+  .sidebar-publisher,
   .sidebar-status-text,
   .sidebar-uptime,
   .sidebar .nav-label,
@@ -5006,6 +5067,14 @@ html[data-theme="dark"] .crud-dialog {
   gap: 12px;
 }
 
+.proj-section-actions .icon-mini-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--border-control);
+  background: var(--bg-surface);
+  border-radius: var(--radius-control);
+}
+
 .proj-board-card {
   background: var(--bg-input);
   border: 1px solid var(--border);
@@ -5016,7 +5085,57 @@ html[data-theme="dark"] .crud-dialog {
   gap: 9px;
   min-width: 0;
   overflow: hidden;
+  cursor: pointer;
   transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+}
+
+.proj-board-card.is-completed {
+  background: var(--bg-surface);
+  opacity: 0.9;
+}
+
+.proj-board-recency {
+  font-size: 0.7rem;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.proj-completed-toggle {
+  appearance: none;
+  align-self: flex-start;
+  background: transparent;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius-control);
+  padding: 5px 10px;
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.proj-completed-toggle:hover {
+  border-color: var(--accent-soft-border);
+  color: var(--accent-soft-ink);
+  background: var(--accent-soft-bg);
+}
+
+.progress-fill.is-complete {
+  background: var(--ok-line);
+}
+
+.text-input,
+.select-input,
+.btn-secondary,
+.btn-toolbar {
+  border-color: var(--border-control);
+}
+
+.task-row-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .proj-board-card:hover {
