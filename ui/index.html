@@ -331,9 +331,19 @@
               <strong>Tunnel tidak aktif</strong>
               <p id="tunnel-error-text"></p>
             </div>
-            <button type="button" class="btn btn-secondary btn-sm" id="btn-error-retry">
-              Coba Lagi
-            </button>
+            <div class="alert-actions">
+              <a
+                class="btn btn-primary btn-sm"
+                id="btn-tunnel-action-link"
+                href="#"
+                target="_blank"
+                rel="noopener noreferrer"
+                hidden
+              >Buka Tailscale</a>
+              <button type="button" class="btn btn-secondary btn-sm" id="btn-error-retry">
+                Coba Lagi
+              </button>
+            </div>
           </div>
 
           <!-- Band 1: Live Telemetry Strip (100% Real Data from /api/state & /api/probe) -->
@@ -463,7 +473,8 @@
               <div class="gemini-head-controls">
                 <select id="select-tunnel-provider" class="provider-select" aria-label="Pilih penyedia tunnel HTTPS">
                   <option value="auto">Otomatis (Cloudflare -> Pinggy)</option>
-                  <option value="pinggy">Pinggy (Instan · Port 443)</option>
+                  <option value="tailscale">Tailscale Funnel (Permanen · 24/7)</option>
+                  <option value="pinggy">Pinggy (Instan · 60 mnt)</option>
                   <option value="cloudflare">Cloudflare Quick Tunnel</option>
                   <option value="localhost_run">localhost.run (SSH)</option>
                 </select>
@@ -1665,7 +1676,7 @@
             <article class="card" aria-labelledby="heading-named-tunnel">
               <h2 id="heading-named-tunnel" class="card-title">Tunnel Permanen (Opsional)</h2>
               <p class="card-desc">
-                Kosongkan untuk memakai Quick Tunnel otomatis. Isi jika Anda memakai Cloudflare Named Tunnel agar URL tetap permanen saat restart.
+                Untuk URL permanen 24/7 tanpa beli domain, pilih <strong>Tailscale Funnel</strong> di tab Koneksi. Jika Anda punya domain sendiri (atau pemakaian komersial), isi Cloudflare Named Tunnel di bawah ini.
               </p>
               <form id="form-named-tunnel" class="stack-form" novalidate>
                 <div class="sub-field">

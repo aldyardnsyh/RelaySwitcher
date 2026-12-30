@@ -80,7 +80,7 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.4.0"
 APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
 APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
@@ -3046,6 +3046,8 @@ class HubRuntime:
                 ),
                 "failover_active": bool(tunnel_snap.get("failover_active", False)),
                 "ssh_available": bool(tunnel_snap.get("ssh_available", False)),
+                "tailscale_available": bool(tunnel_snap.get("tailscale_available", False)),
+                "action_url": str(tunnel_snap.get("action_url", "")),
                 "public_url": tunnel_snap["public_url"],
                 "pending_url": tunnel_snap.get("pending_url", ""),
                 "error": tunnel_snap["error"],

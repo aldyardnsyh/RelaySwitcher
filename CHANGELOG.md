@@ -7,6 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `MINOR`: Backward-compatible new features, executors, or installer enhancements.
 - `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
+## [1.4.0] - 2026-12-31
+
+### Added
+- **Tailscale Funnel Permanent HTTPS Provider (`tailscale`)**: Added 1-click **Tailscale Funnel** selection (`https://<pc>.<tailnet>.ts.net`, 24/7 permanent URL without buying a domain and without a 60-minute session timeout) routed strictly to the isolated `UntrustedTunnelGatewayASGI` loopback port in foreground mode (auto-teardown on stop/quit without touching unrelated user serve/funnel rules).
+- **Actionable Tailscale Onboarding Guidance**: Automatically inspects `tailscale status --json`, detects missing install, login state, missing MagicDNS, or Windows operator permissions (`tailscale set --operator=$env:USERNAME`), and surfaces a validated 1-click activation link button in the connection banner when Funnel needs initial tailnet opt-in.
+
 ## [1.3.1] - 2026-12-31
 
 ### Security

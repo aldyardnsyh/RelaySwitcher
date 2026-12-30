@@ -2767,6 +2767,7 @@ function formatProtocol(raw) {
   if (val === "quic") return "QUIC";
   if (val === "ssh-443") return "SSH 443";
   if (val === "ssh-22") return "SSH 22";
+  if (val === "tailscale") return "Funnel 443";
   return val.toUpperCase();
 }
 
@@ -3049,8 +3050,26 @@ function renderState(data) {
       : "Belum dipasang ke Antigravity";
   }
 
-  // Error banner (also surface clear notice for DNS NXDOMAIN)
+  // Error banner (also surface clear notice for DNS NXDOMAIN & 1-click Tailscale action link)
   const errBanner = $("#tunnel-error-banner");
+  const actionLink = $("#btn-tunnel-action-link");
+  const rawActionUrl = String(data.tunnel.action_url || "").trim();
+  const safeTailscaleUrl =
+    rawActionUrl.startsWith("https://tailscale.com/") || rawActionUrl.startsWith("https://login.tailscale.com/")
+      ? rawActionUrl
+      : "";
+  if (actionLink) {
+    if (safeTailscaleUrl && (tState === "error" || tState === "connecting")) {
+      actionLink.href = safeTailscaleUrl;
+      actionLink.textContent = safeTailscaleUrl.includes("/download")
+        ? "Download Tailscale"
+        : "Aktifkan Funnel";
+      actionLink.hidden = false;
+    } else {
+      actionLink.hidden = true;
+      actionLink.href = "#";
+    }
+  }
   if (tState === "error" && data.tunnel.error) {
     $("#tunnel-error-text").textContent = data.tunnel.error;
     errBanner.hidden = false;

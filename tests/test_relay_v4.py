@@ -669,7 +669,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         # state_payload exposes v5.0 RelaySwitcher name/version and tunnel health fields
         st = self.client.get("/api/state").json()
         self.assertEqual(st["app"]["name"], "RelaySwitcher")
-        self.assertEqual(st["app"]["version"], "1.3.1")
+        self.assertEqual(st["app"]["version"], "1.4.0")
         self.assertIn("dns_ready", st["tunnel"])
         self.assertIn("dns_status", st["tunnel"])
         self.assertIn("diagnostics", st["tunnel"])
@@ -831,7 +831,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertEqual(mcp_r.status_code, 200)
             payload_text = mcp_r.json()["result"]["content"][0]["text"]
             rs = json.loads(payload_text)
-            self.assertEqual(rs["version"], "1.3.1")
+            self.assertEqual(rs["version"], "1.4.0")
             self.assertIn("tunnel_health", rs)
             self.assertIn("opencode_sessions", rs)
             self.assertIn("gemini_quota", rs)
@@ -1543,6 +1543,53 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         # 3. allocate_tunnel_port picks a distinct loopback port
         tp = self.runtime.allocate_tunnel_port()
         self.assertNotEqual(tp, self.runtime.port)
+
+    def test_v140_tailscale_funnel_provider_validation_and_guards(self):
+        import unittest.mock as umock
+        from cloudflared_manager import (
+            CloudflaredManager,
+            inspect_tailscale_status,
+            provider_display_label,
+        )
+
+        self.assertEqual(provider_display_label("tailscale"), "Tailscale Funnel")
+
+        # Settings API accepts tunnel_provider="tailscale"
+        started_with = []
+        orig_start = self.runtime.tunnel.start
+        self.runtime.tunnel.start = lambda **kw: started_with.append(kw)
+        try:
+            r_ts = self.client.post("/api/settings", json={"tunnel_provider": "tailscale"})
+            self.assertEqual(r_ts.status_code, 200)
+            self.assertEqual(r_ts.json()["state"]["tunnel"]["provider"], "tailscale")
+            self.assertIn("tailscale_available", r_ts.json()["state"]["tunnel"])
+            self.assertTrue(started_with and started_with[-1]["provider"] == "tailscale")
+        finally:
+            self.runtime.tunnel.start = orig_start
+
+        # Explicit tailscale mode NEVER attaches ephemeral failover providers
+        mgr = CloudflaredManager(app_dir=self.ws_dir, data_dir=self.ws_dir)
+        with umock.patch("cloudflared_manager.find_tailscale_binary", return_value=None):
+            mgr.start(port=8766, provider="tailscale")
+            self.assertEqual(mgr._provider_queue, ["tailscale"])
+            snap = mgr.snapshot()
+            self.assertEqual(snap["state"], "error")
+            self.assertEqual(snap["error_category"], "binary_missing")
+            self.assertEqual(snap["action_url"], "https://tailscale.com/download/windows")
+
+        # inspect_tailscale_status parses BackendState + Self.DNSName cleanly
+        fake_res = umock.MagicMock(
+            returncode=0,
+            stdout=json.dumps({
+                "BackendState": "Running",
+                "Self": {"DNSName": "my-win-pc.tail98ab.ts.net."},
+            }),
+        )
+        with umock.patch("cloudflared_manager.subprocess.run", return_value=fake_res):
+            st_ts = inspect_tailscale_status("C:/tailscale.exe")
+            self.assertTrue(st_ts["installed"])
+            self.assertTrue(st_ts["running"])
+            self.assertEqual(st_ts["url"], "https://my-win-pc.tail98ab.ts.net")
 
 
 if __name__ == "__main__":

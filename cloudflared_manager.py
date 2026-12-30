@@ -34,10 +34,18 @@ LHR_URL_RE = re.compile(
     r"https://[a-z0-9.-]+\.lhr\.life\b",
     re.IGNORECASE,
 )
+TS_NET_URL_RE = re.compile(
+    r"https://[a-z0-9-]+\.[a-z0-9-]+\.ts\.net\b",
+    re.IGNORECASE,
+)
+TAILSCALE_ENABLE_RE = re.compile(
+    r"https://login\.tailscale\.com/[^\s\"'<>]+",
+    re.IGNORECASE,
+)
 ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 METRICS_ADDR_RE = re.compile(r"127\.0\.0\.1:(\d+)")
 
-VALID_TUNNEL_PROVIDERS: tuple[str, ...] = ("auto", "cloudflare", "pinggy", "localhost_run")
+VALID_TUNNEL_PROVIDERS: tuple[str, ...] = ("auto", "tailscale", "cloudflare", "pinggy", "localhost_run")
 TUNNEL_PROTOCOL = "http2"
 TUNNEL_EDGE_IP_VERSION = "4"
 TUNNEL_METRICS_ADDR = "127.0.0.1:0"
@@ -226,7 +234,10 @@ def _get_process_image_name(pid: int) -> str | None:
         _kernel32.CloseHandle(h_proc)
 
 
-def _terminate_pid_if_tunnel_proc(pid: int, allowed_names: tuple[str, ...] = ("cloudflared.exe", "ssh.exe")) -> bool:
+def _terminate_pid_if_tunnel_proc(
+    pid: int,
+    allowed_names: tuple[str, ...] = ("cloudflared.exe", "ssh.exe", "tailscale.exe"),
+) -> bool:
     """Safely terminate a stale tracked PID ONLY if its image name is in allowed_names."""
     if sys.platform != "win32" or _kernel32 is None or pid <= 0 or pid == os.getpid():
         return False
@@ -416,9 +427,62 @@ def pick_preferred_pinggy_url(urls: list[str]) -> str:
     return urls[0] if urls else ""
 
 
+def find_tailscale_binary() -> str | None:
+    """Locate Tailscale CLI binary on Windows or POSIX."""
+    found = shutil.which("tailscale")
+    if found:
+        return found
+    if sys.platform == "win32":
+        candidates = [
+            Path(r"C:\Program Files\Tailscale\tailscale.exe"),
+            Path(r"C:\Program Files (x86)\Tailscale\tailscale.exe"),
+            Path(os.environ.get("LOCALAPPDATA", "")) / "Tailscale" / "tailscale.exe",
+        ]
+        for p in candidates:
+            if p.is_file():
+                return str(p)
+    return None
+
+
+def inspect_tailscale_status(binary_path: str | None = None) -> dict[str, object]:
+    """Read-only `tailscale status --json` inspection (bounded 4s timeout, never modifies state)."""
+    ts_bin = binary_path or find_tailscale_binary()
+    if not ts_bin:
+        return {"installed": False, "running": False, "backend_state": "NotInstalled", "dns_name": "", "url": ""}
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run(
+            [ts_bin, "status", "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=4,
+            creationflags=creationflags,
+        )
+        raw = (res.stdout or "").strip()
+        if not raw:
+            return {"installed": True, "running": False, "backend_state": "Unknown", "dns_name": "", "url": ""}
+        data = json.loads(raw)
+        backend_state = str(data.get("BackendState") or "")
+        self_node = data.get("Self") or {}
+        dns_name = str(self_node.get("DNSName") or "").strip().rstrip(".")
+        url = f"https://{dns_name}" if dns_name.endswith(".ts.net") else ""
+        return {
+            "installed": True,
+            "running": backend_state == "Running",
+            "backend_state": backend_state,
+            "dns_name": dns_name,
+            "url": url,
+        }
+    except Exception:
+        return {"installed": True, "running": False, "backend_state": "Error", "dns_name": "", "url": ""}
+
+
 def provider_display_label(active_provider: str) -> str:
     labels = {
         "cloudflare_named": "Named Tunnel",
+        "tailscale": "Tailscale Funnel",
         "cloudflare": "Cloudflare Quick",
         "pinggy": "Pinggy (Port 443)",
         "localhost_run": "localhost.run (SSH)",
@@ -720,6 +784,8 @@ class CloudflaredManager:
         self._binary_path: str | None = bin_path
         self._binary_source: str = bin_source
         self._ssh_path: str | None = find_ssh_binary()
+        self._tailscale_path: str | None = find_tailscale_binary()
+        self._tailscale_enable_url: str = ""
         self._configured_provider: str = "auto"
         self._active_provider: str = "cloudflare"
         self._provider_queue: list[str] = ["cloudflare"]
@@ -899,6 +965,8 @@ class CloudflaredManager:
                 "provider_label": provider_display_label(self._active_provider),
                 "failover_active": self._failover_triggered,
                 "ssh_available": bool(self._ssh_path),
+                "tailscale_available": bool(self._tailscale_path),
+                "action_url": self._tailscale_enable_url if self._active_provider == "tailscale" else "",
                 "public_url": self._public_url,
                 "pending_url": self._pending_url,
                 "error": self._error,
@@ -1077,6 +1145,7 @@ class CloudflaredManager:
 
         cf_bin, cf_src = locate_cloudflared(app_dir=self._app_dir, data_dir=self._data_dir)
         ssh_bin = find_ssh_binary()
+        ts_bin = find_tailscale_binary()
 
         if named_tunnel_token.strip() and named_tunnel_hostname.strip():
             queue = ["cloudflare_named"]
@@ -1096,6 +1165,8 @@ class CloudflaredManager:
             self._binary_path = cf_bin
             self._binary_source = cf_src
             self._ssh_path = ssh_bin
+            self._tailscale_path = ts_bin
+            self._tailscale_enable_url = ""
             self._configured_provider = clean_provider
             self._provider_queue = queue
             self._provider_idx = 0
@@ -1188,6 +1259,10 @@ class CloudflaredManager:
             dns_cancel = threading.Event()
             self._watchdog_cancel = watchdog_cancel
             self._dns_cancel = dns_cancel
+
+        if active_provider == "tailscale":
+            self._start_tailscale_process(port, generation, watchdog_cancel, dns_cancel)
+            return
 
         if active_provider in ("pinggy", "localhost_run"):
             self._start_ssh_process(active_provider, port, generation, watchdog_cancel, dns_cancel)
@@ -1305,6 +1380,237 @@ class CloudflaredManager:
                 self._terminate_proc_and_job(proc, job_to_close)
 
         threading.Thread(target=_connect_watchdog, daemon=True).start()
+
+    def _start_tailscale_process(
+        self,
+        port: int,
+        generation: int,
+        watchdog_cancel: threading.Event,
+        dns_cancel: threading.Event,
+    ) -> None:
+        ts_bin = find_tailscale_binary()
+        with self._lock:
+            self._tailscale_path = ts_bin
+            self._tailscale_enable_url = ""
+
+        if not ts_bin:
+            msg = (
+                "Tailscale belum terpasang. Install gratis dari tailscale.com/download (atau winget install Tailscale.Tailscale), "
+                "login 1x (Google/GitHub), lalu klik Restart Tunnel."
+            )
+            with self._lock:
+                self._tailscale_enable_url = "https://tailscale.com/download/windows"
+            self._log("error", msg)
+            self._set_state("error", error=msg, url="", error_category="binary_missing")
+            return
+
+        status = inspect_tailscale_status(ts_bin)
+        if not status.get("running"):
+            bstate = str(status.get("backend_state") or "Stopped")
+            msg = (
+                f"Tailscale terpasang tetapi belum aktif/login (status: {bstate}). "
+                "Buka aplikasi Tailscale di System Tray, login dengan akun Anda, lalu klik Restart Tunnel."
+            )
+            self._log("error", msg)
+            self._set_state("error", error=msg, url="", error_category="auth_config")
+            return
+
+        ts_url = str(status.get("url") or "").strip().rstrip("/")
+        if not ts_url:
+            msg = (
+                "MagicDNS / hostname .ts.net belum aktif pada akun Tailscale Anda. "
+                "Aktifkan MagicDNS & HTTPS di Tailscale Admin Console, lalu klik Restart Tunnel."
+            )
+            with self._lock:
+                self._tailscale_enable_url = "https://login.tailscale.com/admin/dns"
+            self._log("error", msg)
+            self._set_state("error", error=msg, url="", error_category="auth_config")
+            return
+
+        # Foreground mode (no --bg) so quitting/switching RelaySwitcher cleanly tears down the Funnel rule
+        # without ever wiping unrelated user tailscale serve/funnel configs.
+        cmd = [ts_bin, "funnel", "--https=443", "--yes", f"http://127.0.0.1:{port}"]
+        with self._lock:
+            if self._stop_requested or self._generation != generation:
+                return
+            self._protocol = "tailscale"
+            self._edge_ip_version = "4"
+
+        self._set_state("connecting", error="", url="", error_category="")
+        self._log("info", f"Memulai Tailscale Funnel ({ts_url} -> http://127.0.0.1:{port})")
+
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        job_handle = _create_kill_on_close_job()
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            _close_job_handle(job_handle)
+            msg = f"Gagal menjalankan tailscale funnel: {exc}"
+            self._log("error", msg)
+            self._set_state("error", error=msg, url="", error_category="process")
+            return
+
+        if job_handle and not _assign_proc_to_job(job_handle, proc):
+            _close_job_handle(job_handle)
+            job_handle = None
+
+        self._write_pid_file(proc.pid)
+
+        with self._lock:
+            if self._stop_requested or self._generation != generation:
+                should_abort = True
+            else:
+                self._proc = proc
+                self._job_handle = job_handle
+                should_abort = False
+
+        if should_abort:
+            self._terminate_proc_and_job(proc, job_handle)
+            return
+
+        self._reader_thread = threading.Thread(
+            target=self._read_tailscale_output,
+            args=(proc, ts_url, generation, watchdog_cancel, dns_cancel),
+            daemon=True,
+        )
+        self._reader_thread.start()
+
+        def _ts_watchdog() -> None:
+            if watchdog_cancel.wait(25.0):
+                return
+            with self._lock:
+                still_stuck = (
+                    self._generation == generation
+                    and self._proc is proc
+                    and self._state == "connecting"
+                    and not self._registered
+                    and not self._stop_requested
+                )
+            if still_stuck:
+                msg = (
+                    "Tailscale Funnel belum aktif dalam 25 detik. "
+                    "Pastikan Funnel sudah diizinkan di Tailscale Admin Console lalu klik Restart Tunnel."
+                )
+                with self._lock:
+                    if not self._tailscale_enable_url:
+                        self._tailscale_enable_url = "https://login.tailscale.com/admin/dns"
+                self._log("error", msg)
+                job_to_close = self._pop_job_if_current(proc, generation)
+                self._terminate_proc_and_job(proc, job_to_close)
+
+        threading.Thread(target=_ts_watchdog, daemon=True).start()
+
+    def _read_tailscale_output(
+        self,
+        proc: subprocess.Popen,
+        expected_url: str,
+        generation: int,
+        watchdog_cancel: threading.Event,
+        dns_cancel: threading.Event,
+    ) -> None:
+        assert proc.stdout is not None
+        ready_seen = False
+        connected_at: float | None = None
+        enable_url = ""
+        fatal_msg = ""
+
+        def _mark_ready(url: str) -> None:
+            nonlocal ready_seen, connected_at
+            if ready_seen:
+                return
+            ready_seen = True
+            connected_at = time.monotonic()
+            watchdog_cancel.set()
+            with self._lock:
+                if self._stop_requested or self._generation != generation or self._proc is not proc:
+                    return
+                self._registered = True
+                self._ready_connections = 1
+            threading.Thread(
+                target=self._verify_dns_and_mark_connected,
+                args=(url, generation, dns_cancel),
+                daemon=True,
+            ).start()
+
+        try:
+            for raw_line in proc.stdout:
+                line = ANSI_ESCAPE_RE.sub("", raw_line).strip()
+                if not line:
+                    continue
+                lower = line.lower()
+                is_err = any(k in lower for k in ("error", "failed", "not enabled", "denied", "access is denied"))
+                self._log("error" if is_err else "info", line[:220])
+
+                en_match = TAILSCALE_ENABLE_RE.search(line)
+                if en_match:
+                    enable_url = en_match.group(0).rstrip(".,])")
+                    with self._lock:
+                        if self._generation == generation:
+                            self._tailscale_enable_url = enable_url
+
+                if any(k in lower for k in ("funnel is not enabled", "enable funnel", "to allow funnel", "not enabled on your tailnet")):
+                    fatal_msg = (
+                        "Tailscale Funnel belum diaktifkan di akun Tailscale Anda. "
+                        "Buka tautan aktivasi 1-klik di samping, aktifkan Funnel, lalu klik Restart Tunnel."
+                    )
+                elif "access is denied" in lower or "requires administrator" in lower:
+                    fatal_msg = (
+                        "Tailscale CLI memerlukan izin administrator di Windows untuk mengubah Funnel. "
+                        "Jalankan 1x `tailscale set --operator=$env:USERNAME` di PowerShell Admin agar Relay bisa mengontrol Funnel tanpa Admin."
+                    )
+
+                if not ready_seen:
+                    m_ts = TS_NET_URL_RE.search(line)
+                    if m_ts or "available on the internet" in lower or "press ctrl+c to exit" in lower:
+                        live_url = m_ts.group(0).rstrip("/") if m_ts else expected_url
+                        _mark_ready(live_url)
+        finally:
+            watchdog_cancel.set()
+            dns_cancel.set()
+            try:
+                if proc.poll() is None:
+                    proc.wait(timeout=2)
+            except Exception:
+                pass
+            code = proc.poll()
+            job_to_close: int | None = None
+            with self._lock:
+                was_stopped = self._stop_requested
+                is_current = self._generation == generation and self._proc is proc
+                if is_current:
+                    self._proc = None
+                    job_to_close = self._job_handle
+                    self._job_handle = None
+                    self._ready_connections = 0
+                    self._registered = False
+                    if (
+                        ready_seen
+                        and connected_at is not None
+                        and (time.monotonic() - connected_at) >= HEALTHY_UPTIME_RESET_SECONDS
+                    ):
+                        self._consecutive_failures = 0
+            _close_job_handle(job_to_close)
+            self._remove_pid_file(expected_pid=proc.pid)
+
+            if is_current and not was_stopped:
+                if fatal_msg or enable_url:
+                    final_err = fatal_msg or (
+                        "Aktifkan Tailscale Funnel pada tautan konfirmasi Tailscale, lalu klik Restart Tunnel."
+                    )
+                    self._log("error", final_err)
+                    self._set_state("error", error=final_err, url="", error_category="auth_config")
+                else:
+                    self._schedule_retry(generation, code, "process", f"tailscale exit {code}")
 
     def _start_ssh_process(
         self,
