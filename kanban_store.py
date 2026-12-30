@@ -510,6 +510,66 @@ class KanbanStore:
                 "WHERE column_key = 'done' AND (agy_run_state <> '' OR active_subtask_title <> '')"
             )
 
+            # Performance indexes for multi-board recency, sorting, and filtering.
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_board_col ON tasks(board_id, column_key)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_updated ON tasks(updated_at DESC)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_subtasks_task ON subtasks(task_id)")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_task ON messages(task_id)")
+
+            # Idempotent recency backfill so boards & projects reflect real child activity.
+            conn.execute(
+                """
+                UPDATE boards
+                SET updated_at = COALESCE(
+                    (
+                        SELECT MAX(t.updated_at)
+                        FROM tasks t
+                        WHERE t.board_id = boards.id AND t.updated_at > boards.updated_at
+                    ),
+                    boards.updated_at
+                )
+                """
+            )
+            conn.execute(
+                """
+                UPDATE projects
+                SET updated_at = COALESCE(
+                    (
+                        SELECT MAX(b.updated_at)
+                        FROM boards b
+                        WHERE b.project_id = projects.id AND b.updated_at > projects.updated_at
+                    ),
+                    projects.updated_at
+                )
+                """
+            )
+
+    def _touch_project(self, conn: sqlite3.Connection, project_id: int | None, now: str | None = None) -> None:
+        if project_id is None:
+            return
+        ts = now or _now()
+        conn.execute(
+            "UPDATE projects SET updated_at = ? WHERE id = ?",
+            (ts, int(project_id)),
+        )
+
+    def _touch_board_and_project(self, conn: sqlite3.Connection, board_id: int | None, now: str | None = None) -> None:
+        if board_id is None:
+            return
+        ts = now or _now()
+        bid = int(board_id)
+        row = conn.execute("SELECT project_id FROM boards WHERE id = ?", (bid,)).fetchone()
+        conn.execute("UPDATE boards SET updated_at = ? WHERE id = ?", (ts, bid))
+        if row is not None and row["project_id"] is not None:
+            conn.execute("UPDATE projects SET updated_at = ? WHERE id = ?", (ts, int(row["project_id"])))
+
+    def _touch_task_chain(self, conn: sqlite3.Connection, task_id: int, now: str | None = None) -> None:
+        ts = now or _now()
+        row = conn.execute("SELECT board_id FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
+        if row is None:
+            return
+        self._touch_board_and_project(conn, int(row["board_id"] or 1), ts)
+
     # ------------------------------------------------------------------
     # Internal Serialization & Gate Helpers
     # ------------------------------------------------------------------
@@ -620,7 +680,12 @@ class KanbanStore:
         # References & artifacts (A-02) + project info via board (C-04).
         data["references"] = self._get_task_references(conn, data["id"])
         data["artifacts"] = self._get_task_artifacts(conn, data["id"])
-        data["project_id"], data["project"] = self._task_project_info(conn, data["board_id"])
+        board_info = self._task_board_context(conn, data["board_id"])
+        data["board_name"] = board_info["board_name"]
+        data["board_phase"] = board_info["board_phase"]
+        data["project_id"] = board_info["project_id"]
+        data["project_name"] = board_info["project_name"]
+        data["project"] = board_info["project"]
         # Done tasks never show a running spinner (C-09).
         if data["column_key"] == "done":
             data["agy_run_state"] = ""
@@ -678,9 +743,11 @@ class KanbanStore:
         total_tasks = 0
 
         rows = conn.execute(
-            "SELECT column_key, status, story_points, assigned_agent FROM tasks WHERE board_id = ?",
+            "SELECT column_key, status, story_points, assigned_agent, agy_run_state, updated_at FROM tasks WHERE board_id = ?",
             (board_id,),
         ).fetchall()
+        max_task_updated = ""
+        running_count = 0
         for r in rows:
             col = _normalize_column(r["column_key"] or r["status"])
             sp = _clamp_story_points(r["story_points"])
@@ -690,6 +757,11 @@ class KanbanStore:
             total_sp += sp
             if col == "done":
                 done_sp += sp
+            elif str(r["agy_run_state"] or "").strip().upper() == "RUN_STATE_RUNNING":
+                running_count += 1
+            tu = str(r["updated_at"] or "")
+            if tu > max_task_updated:
+                max_task_updated = tu
             total_tasks += 1
 
             entry = role_map.setdefault(
@@ -704,6 +776,14 @@ class KanbanStore:
             elif col == "in_progress":
                 entry["in_progress"] += 1
 
+        done_count = col_counts["done"]
+        open_task_count = max(0, total_tasks - done_count)
+        board_updated = str(board.get("updated_at") or "")
+        last_activity_at = max(board_updated, max_task_updated) if (board_updated or max_task_updated) else ""
+        is_archived = bool(board["archived"])
+        is_completed = (not is_archived) and total_tasks > 0 and done_count == total_tasks
+        lifecycle_state = "archived" if is_archived else ("completed" if is_completed else "active")
+
         role_breakdown = sorted(
             role_map.values(),
             key=lambda x: (-x["total"], x["role"] == "", x["role"]),
@@ -712,6 +792,12 @@ class KanbanStore:
         board.update(
             {
                 "task_count": total_tasks,
+                "done_count": done_count,
+                "open_task_count": open_task_count,
+                "running_count": running_count,
+                "last_activity_at": last_activity_at,
+                "is_completed": is_completed,
+                "lifecycle_state": lifecycle_state,
                 "story_points_total": total_sp,
                 "story_points_done": done_sp,
                 "column_counts": col_counts,
@@ -763,32 +849,57 @@ class KanbanStore:
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self.connect() as conn:
             rows = conn.execute(
-                f"""
-                SELECT * FROM boards
-                {where}
-                ORDER BY
-                    COALESCE(archived, 0) ASC,
-                    COALESCE(pinned, 0) DESC,
-                    CASE WHEN id = 1 THEN 0 ELSE 1 END ASC,
-                    updated_at DESC,
-                    id DESC
-                """,
+                f"SELECT * FROM boards {where}",
                 tuple(params),
             ).fetchall()
-            return [self._board_summary_conn(conn, r) for r in rows]
+            boards = [self._board_summary_conn(conn, r) for r in rows]
+        lifecycle_rank = {"active": 0, "completed": 1, "archived": 2}
+        # Canonical recency sort: active before completed before archived, pinned first, newest activity first.
+        boards.sort(
+            key=lambda b: (
+                1 if b["archived"] else 0,
+                0 if b["pinned"] else 1,
+                lifecycle_rank.get(b["lifecycle_state"], 2),
+                "" if not b["last_activity_at"] else b["last_activity_at"],
+            )
+        )
+        # Sort last_activity_at and id DESC within each (archived, pinned, lifecycle) bucket
+        boards.sort(key=lambda b: (str(b.get("last_activity_at") or ""), int(b["id"])), reverse=True)
+        boards.sort(
+            key=lambda b: (
+                1 if b["archived"] else 0,
+                0 if b["pinned"] else 1,
+                lifecycle_rank.get(b["lifecycle_state"], 2),
+            )
+        )
+        return boards
+
+    def get_default_board_id(self) -> int:
+        boards = self.list_boards(include_archived=False)
+        if not boards:
+            return 1
+        # Prefer most recently active non-empty active board; then any active board (excluding empty #1 if others exist); then newest board.
+        non_empty_active = [b for b in boards if b["lifecycle_state"] == "active" and b["task_count"] > 0]
+        if non_empty_active:
+            return int(non_empty_active[0]["id"])
+        active_other = [b for b in boards if b["lifecycle_state"] == "active" and int(b["id"]) != 1]
+        if active_other:
+            return int(active_other[0]["id"])
+        return int(boards[0]["id"])
 
     def get_boards_summary(self) -> list[dict]:
         return self.list_boards(include_archived=True)
 
-    def get_board(self, board_id: int, include_tasks: bool = True) -> dict | None:
+    def get_board(self, board_id: int, include_tasks: bool = True, sort: str = "updated") -> dict | None:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM boards WHERE id = ?", (board_id,)).fetchone()
             if not row:
                 return None
             board = self._board_summary_conn(conn, row)
             if include_tasks:
+                order_sql = self._task_order_sql(sort)
                 t_rows = conn.execute(
-                    "SELECT * FROM tasks WHERE board_id = ? ORDER BY id DESC",
+                    f"SELECT * FROM tasks WHERE board_id = ? {order_sql}",
                     (board_id,),
                 ).fetchall()
                 board["tasks"] = [
@@ -955,6 +1066,9 @@ class KanbanStore:
                     f"UPDATE boards SET {set_clause} WHERE id = ?",
                     tuple(list(updates.values()) + [bid]),
                 )
+                self._touch_project(conn, int(row["project_id"]) if row["project_id"] is not None else None, updates["updated_at"])
+                if "project_id" in updates and updates["project_id"] is not None:
+                    self._touch_project(conn, int(updates["project_id"]), updates["updated_at"])
             updated = conn.execute("SELECT * FROM boards WHERE id = ?", (bid,)).fetchone()
             return {"ok": True, "board": self._board_summary_conn(conn, updated)}
 
@@ -1109,7 +1223,60 @@ class KanbanStore:
                             (task_id, st_title, st_done, st_status, idx, now, now),
                         )
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+            self._touch_board_and_project(conn, int(row["board_id"] or 1), now)
             return self._serialize_task_conn(conn, row, include_messages=True)
+
+    def _task_order_sql(self, sort: str = "updated", prefix: str = "") -> str:
+        s = str(sort or "updated").strip().lower()
+        p = f"{prefix}." if prefix else ""
+        if s == "priority":
+            return (
+                f"ORDER BY CASE LOWER({p}priority) "
+                "WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END ASC, "
+                f"{p}updated_at DESC, {p}id DESC"
+            )
+        if s == "id":
+            return f"ORDER BY {p}id DESC"
+        return f"ORDER BY {p}updated_at DESC, {p}id DESC"
+
+    def count_tasks(
+        self,
+        status: str = "all",
+        board_id: int | None = None,
+        feature_tag: str = "",
+        priority: str = "",
+        project_id: int | None = None,
+    ) -> int:
+        clauses: list[str] = []
+        params: list[Any] = []
+        st = (status or "all").strip().lower()
+        if st != "all":
+            if st in COLUMNS:
+                clauses.append("t.column_key = ?")
+                params.append(st)
+            else:
+                clauses.append("t.status = ?")
+                params.append(st)
+        if board_id is not None:
+            clauses.append("t.board_id = ?")
+            params.append(int(board_id))
+        if project_id is not None:
+            clauses.append("b.project_id = ?")
+            params.append(int(project_id))
+        if (feature_tag or "").strip():
+            clauses.append("LOWER(t.feature_tag) = LOWER(?)")
+            params.append(feature_tag.strip())
+        if (priority or "").strip():
+            clauses.append("LOWER(t.priority) = LOWER(?)")
+            params.append(priority.strip())
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self.connect() as conn:
+            return int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM tasks t LEFT JOIN boards b ON b.id = t.board_id {where}",
+                    tuple(params),
+                ).fetchone()[0]
+            )
 
     def list_tasks(
         self,
@@ -1120,6 +1287,7 @@ class KanbanStore:
         limit: int = 30,
         include_messages: bool = False,
         project_id: int | None = None,
+        sort: str = "updated",
     ) -> list[dict]:
         limit = max(1, min(int(limit or 30), 200))
         clauses: list[str] = []
@@ -1147,7 +1315,8 @@ class KanbanStore:
             params.append(priority.strip())
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        sql = f"SELECT t.* FROM tasks t LEFT JOIN boards b ON b.id = t.board_id {where} ORDER BY t.id DESC LIMIT ?"
+        order_sql = self._task_order_sql(sort, prefix="t")
+        sql = f"SELECT t.* FROM tasks t LEFT JOIN boards b ON b.id = t.board_id {where} {order_sql} LIMIT ?"
         params.append(limit)
 
         with self.connect() as conn:
@@ -1165,8 +1334,12 @@ class KanbanStore:
             return self._serialize_task_conn(conn, row, include_messages=True)
 
     def delete_task(self, task_id: int) -> bool:
+        now = _now()
         with self.connect() as conn:
+            row = conn.execute("SELECT board_id FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
             cur = conn.execute("DELETE FROM tasks WHERE id = ?", (int(task_id),))
+            if cur.rowcount > 0 and row is not None:
+                self._touch_board_and_project(conn, int(row["board_id"] or 1), now)
             return cur.rowcount > 0
 
     def claim_next_task(
@@ -1338,6 +1511,7 @@ class KanbanStore:
                     "UPDATE tasks SET column_key = ?, status = ?, updated_at = ? WHERE id = ?",
                     (target, new_status, now, int(task_id)),
                 )
+            self._touch_task_chain(conn, int(task_id), now)
             updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
             return {"ok": True, "task": self._serialize_task_conn(conn, updated, include_messages=True)}
 
@@ -1376,6 +1550,7 @@ class KanbanStore:
                 pos += 1
                 added += 1
             conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (now, int(task_id)))
+            self._touch_task_chain(conn, int(task_id), now)
             updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
             return {
                 "ok": True,
@@ -1425,6 +1600,7 @@ class KanbanStore:
                 "UPDATE tasks SET active_subtask_title = ?, updated_at = ? WHERE id = ?",
                 (active_title, now, task_id),
             )
+            self._touch_board_and_project(conn, int(conn.execute("SELECT board_id FROM tasks WHERE id = ?", (task_id,)).fetchone()[0] or 1), now)
             st_row = conn.execute("SELECT * FROM subtasks WHERE id = ?", (int(subtask_id),)).fetchone()
             t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             return {
@@ -1451,6 +1627,7 @@ class KanbanStore:
             task_id = int(row["task_id"])
             conn.execute("DELETE FROM subtasks WHERE id = ?", (int(subtask_id),))
             conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (now, task_id))
+            self._touch_task_chain(conn, task_id, now)
             t_row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
             return {
                 "ok": True,
@@ -1474,6 +1651,7 @@ class KanbanStore:
                 "UPDATE tasks SET depends_on = ?, updated_at = ? WHERE id = ?",
                 (json.dumps(deps), now, int(task_id)),
             )
+            self._touch_task_chain(conn, int(task_id), now)
             updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
             return {"ok": True, "task": self._serialize_task_conn(conn, updated, include_messages=True)}
 
@@ -1551,6 +1729,8 @@ class KanbanStore:
             if not row:
                 return {"ok": False, "error": f"Task #{task_id} not found."}
             if "board_id" in updates and int(updates["board_id"]) != int(row["board_id"] or 1):
+                if conn.execute("SELECT 1 FROM boards WHERE id = ?", (int(updates["board_id"]),)).fetchone() is None:
+                    return {"ok": False, "error": f"Board #{updates['board_id']} not found."}
                 updates["board_seq"] = int(
                     conn.execute(
                         "SELECT COALESCE(MAX(board_seq), 0) FROM tasks WHERE board_id = ?",
@@ -1571,6 +1751,11 @@ class KanbanStore:
                 set_clause = ", ".join(f"{k} = ?" for k in updates.keys())
                 params = list(updates.values()) + [int(task_id)]
                 conn.execute(f"UPDATE tasks SET {set_clause} WHERE id = ?", tuple(params))
+                old_bid = int(row["board_id"] or 1)
+                new_bid = int(updates.get("board_id", old_bid))
+                self._touch_board_and_project(conn, old_bid, now)
+                if new_bid != old_bid:
+                    self._touch_board_and_project(conn, new_bid, now)
 
             updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
             return {"ok": True, "task": self._serialize_task_conn(conn, updated, include_messages=True)}
@@ -1678,6 +1863,7 @@ class KanbanStore:
         feedback: str = "",
         force: bool = False,
         revision_subtasks: list[str] | None = None,
+        sender: str = "gemini",
     ) -> dict:
         clean_verdict = (verdict or "").strip().lower()
         if clean_verdict not in ("approved", "changes_requested"):
@@ -1783,11 +1969,13 @@ class KanbanStore:
                 )
 
             if (feedback or "").strip():
+                clean_sender = str(sender or "gemini").strip().lower() or "gemini"
                 tag = f"[FINAL DEAL / APPROVED]" if clean_verdict == "approved" else f"[CHANGES REQUESTED R{next_round}]"
                 conn.execute(
-                    "INSERT INTO messages (task_id, sender, content, created_at) VALUES (?, 'gemini', ?, ?)",
-                    (int(task_id), f"{tag} {feedback.strip()}", now),
+                    "INSERT INTO messages (task_id, sender, content, created_at) VALUES (?, ?, ?, ?)",
+                    (int(task_id), clean_sender, f"{tag} {feedback.strip()}", now),
                 )
+            self._touch_task_chain(conn, int(task_id), now)
             conn.execute("UPDATE events SET acked = 1 WHERE task_id = ? AND acked = 0", (int(task_id),))
             if clean_verdict == "approved":
                 b_id = int(conn.execute("SELECT board_id FROM tasks WHERE id = ?", (int(task_id),)).fetchone()[0] or 1)
@@ -1836,6 +2024,7 @@ class KanbanStore:
                 "INSERT INTO messages (task_id, sender, content, created_at) VALUES (?, ?, ?, ?)",
                 (int(task_id), clean_actor, msg, now),
             )
+            self._touch_task_chain(conn, int(task_id), now)
             updated = conn.execute("SELECT * FROM tasks WHERE id = ?", (int(task_id),)).fetchone()
             return {"ok": True, "task": self._serialize_task_conn(conn, updated, include_messages=True)}
 
@@ -1850,6 +2039,7 @@ class KanbanStore:
                 (int(task_id), sender, (content or "").strip(), now),
             )
             conn.execute("UPDATE tasks SET updated_at = ? WHERE id = ?", (now, int(task_id)))
+            self._touch_task_chain(conn, int(task_id), now)
             t_meta = conn.execute(
                 "SELECT board_id, title, assigned_agent FROM tasks WHERE id = ?", (int(task_id),)
             ).fetchone()
@@ -2200,43 +2390,90 @@ class KanbanStore:
             "created_at": str(row["created_at"]),
         }
 
-    def _task_project_info(self, conn: sqlite3.Connection, board_id: int) -> tuple[int | None, dict | None]:
+    def _task_board_context(self, conn: sqlite3.Connection, board_id: int) -> dict[str, Any]:
         row = conn.execute(
-            "SELECT project_id FROM boards WHERE id = ?", (board_id,)
+            """
+            SELECT b.name AS board_name, b.phase_label AS board_phase, b.project_id,
+                   p.name AS project_name, p.description AS project_description
+            FROM boards b
+            LEFT JOIN projects p ON p.id = b.project_id
+            WHERE b.id = ?
+            """,
+            (int(board_id),),
         ).fetchone()
-        if row is None or row["project_id"] is None:
-            return None, None
-        project_id = int(row["project_id"])
-        prow = conn.execute(
-            "SELECT * FROM projects WHERE id = ?", (project_id,)
-        ).fetchone()
-        if prow is None:
-            return project_id, None
-        return project_id, {
-            "id": int(prow["id"]),
-            "name": str(prow["name"]),
-            "description": str(prow["description"] or ""),
+        if row is None:
+            return {
+                "board_name": "",
+                "board_phase": "",
+                "project_id": None,
+                "project_name": "",
+                "project": None,
+            }
+        pid = int(row["project_id"]) if row["project_id"] is not None else None
+        pname = str(row["project_name"] or "")
+        proj = None
+        if pid is not None and pname:
+            proj = {
+                "id": pid,
+                "name": pname,
+                "description": str(row["project_description"] or ""),
+            }
+        return {
+            "board_name": str(row["board_name"] or ""),
+            "board_phase": str(row["board_phase"] or ""),
+            "project_id": pid,
+            "project_name": pname,
+            "project": proj,
         }
+
+    def _task_project_info(self, conn: sqlite3.Connection, board_id: int) -> tuple[int | None, dict | None]:
+        ctx = self._task_board_context(conn, board_id)
+        return ctx["project_id"], ctx["project"]
 
     def _serialize_project_conn(self, conn: sqlite3.Connection, row: sqlite3.Row) -> dict:
         pid = int(row["id"])
-        board_count = int(
-            conn.execute("SELECT COUNT(*) FROM boards WHERE project_id = ?", (pid,)).fetchone()[0]
-        )
-        task_count = int(
-            conn.execute(
-                "SELECT COUNT(*) FROM tasks t JOIN boards b ON b.id = t.board_id WHERE b.project_id = ?",
-                (pid,),
-            ).fetchone()[0]
-        )
+        b_rows = conn.execute("SELECT * FROM boards WHERE project_id = ?", (pid,)).fetchall()
+        board_count = len(b_rows)
+        active_board_count = 0
+        completed_board_count = 0
+        archived_board_count = 0
+        total_tasks = 0
+        done_task_count = 0
+        running_task_count = 0
+        last_activity_at = str(row["updated_at"] or "")
+        for br in b_rows:
+            bs = self._board_summary_conn(conn, br)
+            ls = bs["lifecycle_state"]
+            if ls == "archived":
+                archived_board_count += 1
+            elif ls == "completed":
+                completed_board_count += 1
+            else:
+                active_board_count += 1
+            total_tasks += bs["task_count"]
+            done_task_count += bs["done_count"]
+            running_task_count += bs["running_count"]
+            if bs["last_activity_at"] and bs["last_activity_at"] > last_activity_at:
+                last_activity_at = bs["last_activity_at"]
+        unarchived = active_board_count + completed_board_count
+        is_completed = unarchived > 0 and active_board_count == 0 and completed_board_count > 0
+        lifecycle_state = "archived" if (board_count > 0 and unarchived == 0) else ("completed" if is_completed else "active")
         return {
             "id": pid,
             "name": str(row["name"]),
             "description": str(row["description"] or ""),
             "created_at": str(row["created_at"]),
             "updated_at": str(row["updated_at"]),
+            "last_activity_at": last_activity_at,
             "board_count": board_count,
-            "task_count": task_count,
+            "active_board_count": active_board_count,
+            "completed_board_count": completed_board_count,
+            "archived_board_count": archived_board_count,
+            "task_count": total_tasks,
+            "done_task_count": done_task_count,
+            "running_task_count": running_task_count,
+            "is_completed": is_completed,
+            "lifecycle_state": lifecycle_state,
         }
 
     def create_project(self, name: Any, description: Any = "") -> dict:
@@ -2268,10 +2505,13 @@ class KanbanStore:
 
     def list_projects(self) -> list[dict]:
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM projects ORDER BY name COLLATE NOCASE ASC"
-            ).fetchall()
-            return [self._serialize_project_conn(conn, r) for r in rows]
+            rows = conn.execute("SELECT * FROM projects").fetchall()
+            projects = [self._serialize_project_conn(conn, r) for r in rows]
+        lifecycle_rank = {"active": 0, "completed": 1, "archived": 2}
+        projects.sort(key=lambda p: str(p.get("name") or "").lower())
+        projects.sort(key=lambda p: str(p.get("last_activity_at") or ""), reverse=True)
+        projects.sort(key=lambda p: lifecycle_rank.get(p["lifecycle_state"], 2))
+        return projects
 
     def update_project(self, project_id: int, name: Any = None, description: Any = None) -> dict | None:
         with self.connect() as conn:
@@ -2318,26 +2558,31 @@ class KanbanStore:
             return {"ok": True, "id": pid, "deleted": True, "detached_boards": board_count}
 
     def move_board(self, board_id: int, project_id: int | None) -> dict:
+        now = _now()
         with self.connect() as conn:
             bid = int(board_id)
-            exists = conn.execute("SELECT id FROM boards WHERE id = ?", (bid,)).fetchone()
-            if exists is None:
+            row = conn.execute("SELECT id, project_id FROM boards WHERE id = ?", (bid,)).fetchone()
+            if row is None:
                 raise ValueError(f"Board #{bid} not found.")
             if project_id is not None:
                 pid = int(project_id)
                 if conn.execute("SELECT 1 FROM projects WHERE id = ?", (pid,)).fetchone() is None:
                     raise ValueError(f"Project #{pid} not found.")
-            conn.execute("UPDATE boards SET project_id = ? WHERE id = ?", (project_id, bid))
+            conn.execute("UPDATE boards SET project_id = ?, updated_at = ? WHERE id = ?", (project_id, now, bid))
+            self._touch_project(conn, int(row["project_id"]) if row["project_id"] is not None else None, now)
+            self._touch_project(conn, int(project_id) if project_id is not None else None, now)
             return {"ok": True, "board_id": bid, "project_id": project_id}
 
     def set_phase_label(self, board_id: int, phase_label: Any) -> dict:
         clean = str(phase_label or "")
+        now = _now()
         with self.connect() as conn:
             bid = int(board_id)
             exists = conn.execute("SELECT id FROM boards WHERE id = ?", (bid,)).fetchone()
             if exists is None:
                 raise ValueError(f"Board #{bid} not found.")
-            conn.execute("UPDATE boards SET phase_label = ? WHERE id = ?", (clean, bid))
+            conn.execute("UPDATE boards SET phase_label = ?, updated_at = ? WHERE id = ?", (clean, now, bid))
+            self._touch_board_and_project(conn, bid, now)
             return {"ok": True, "board_id": bid, "phase_label": clean}
 
     def add_reference(

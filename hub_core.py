@@ -1880,7 +1880,11 @@ def list_tasks(
             "ticket_key": t.get("ticket_key", f"#{t['id']}"),
             "title": t["title"],
             "board_id": t["board_id"],
+            "board_name": t.get("board_name", ""),
+            "board_phase": t.get("board_phase", ""),
             "project_id": t.get("project_id"),
+            "project_name": t.get("project_name", ""),
+            "project": t.get("project"),
             "column_key": t["column_key"],
             "status": t["status"],
             "priority": t["priority"],
@@ -3018,6 +3022,7 @@ class HubRuntime:
             "opencode": self.opencode_manager.status(),
             "projects_summary": store.list_projects(),
             "boards_summary": store.get_boards_summary(),
+            "default_board_id": store.get_default_board_id(),
             "tasks": get_task_counts(),
             "probe_last": self.probe_last,
             "logs": tunnel_snap["logs"][-60:],
@@ -3610,7 +3615,11 @@ def build_app(runtime: HubRuntime) -> object:
                     _error_body("unprocessable_entity", f"project_id tidak valid: '{pid_raw}'."),
                     status_code=422,
                 )
-        return JSONResponse({"boards": _get_store().list_boards(include_archived=True, project_id=pid_filter)})
+        store = _get_store()
+        return JSONResponse({
+            "boards": store.list_boards(include_archived=True, project_id=pid_filter),
+            "default_board_id": store.get_default_board_id(),
+        })
 
     async def api_roles(_: Request):
         return JSONResponse({"roles": list_roles(include_dynamic=True)})
@@ -3747,9 +3756,18 @@ def build_app(runtime: HubRuntime) -> object:
                 )
         feature_tag = request.query_params.get("feature_tag", "")
         priority = request.query_params.get("priority", "")
+        sort = request.query_params.get("sort", "updated").strip().lower()
         limit_raw = request.query_params.get("limit", "100")
-        limit = int(limit_raw) if str(limit_raw).isdigit() else 100
-        tasks = _get_store().list_tasks(
+        limit = max(1, min(200, int(limit_raw) if str(limit_raw).isdigit() else 100))
+        store = _get_store()
+        total_count = store.count_tasks(
+            status=status,
+            board_id=board_id,
+            project_id=project_id,
+            feature_tag=feature_tag,
+            priority=priority,
+        )
+        tasks = store.list_tasks(
             status=status,
             board_id=board_id,
             project_id=project_id,
@@ -3757,8 +3775,14 @@ def build_app(runtime: HubRuntime) -> object:
             priority=priority,
             limit=limit,
             include_messages=True,
+            sort=sort,
         )
-        return JSONResponse({"tasks": tasks})
+        return JSONResponse({
+            "tasks": tasks,
+            "count": len(tasks),
+            "total_count": total_count,
+            "truncated": len(tasks) < total_count,
+        })
 
     async def api_create_task(request: Request):
         body = await _safe_json(request)
@@ -4143,7 +4167,9 @@ def build_app(runtime: HubRuntime) -> object:
 
     async def api_delete_task(request: Request):
         task_id = int(request.path_params["task_id"])
-        _get_store().delete_task(task_id)
+        deleted = _get_store().delete_task(task_id)
+        if not deleted:
+            return JSONResponse(_error_body("not_found", f"Task #{task_id} not found."), status_code=404)
         _publish_board_event("task_deleted", task_id=task_id)
         return JSONResponse({"ok": True, "counts": get_task_counts()})
 
@@ -4301,6 +4327,10 @@ def build_app(runtime: HubRuntime) -> object:
             for hdr in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip", "forwarded")
         )
         if client_host not in ("127.0.0.1", "::1") or has_forwarded:
+            await websocket.close(code=1008)
+            return
+        origin = websocket.headers.get("origin", "").strip()
+        if origin and not _is_localhost_origin(origin):
             await websocket.close(code=1008)
             return
 
@@ -4490,6 +4520,10 @@ def build_app(runtime: HubRuntime) -> object:
                     await task_bg
                 except asyncio.CancelledError:
                     pass
+            try:
+                runtime.swarm_orchestrator.shutdown(wait=False)
+            except Exception:
+                pass
 
     app.router.lifespan_context = _combined_lifespan
     app.add_middleware(RelaySecurityMiddleware, runtime=runtime)
