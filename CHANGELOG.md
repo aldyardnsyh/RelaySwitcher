@@ -7,6 +7,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `MINOR`: Backward-compatible new features, executors, or installer enhancements.
 - `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
+## [1.4.2] - 2026-12-31
+
+### Fixed
+- **Seamless 1-Click Tailscale Funnel Onboarding**: When `tailscale funnel` prints a Tailscale activation link (`https://login.tailscale.com/f/funnel?...`), RelaySwitcher now emits `action_url` and `needs_action=True` immediately over WebSocket (instead of waiting for timeout) and extends the watchdog from `25s` to `180s` so the process stays alive waiting for browser approval. Once Funnel activates, `action_url`, `needs_action`, and the prompt message clear automatically.
+- **Open Tailscale Activation in Default System Browser**: Added strictly localhost-only `POST /api/tunnel/open-action` (validating HTTPS `login.tailscale.com` / `tailscale.com` hosts only) using `webbrowser.open()` so clicking the activation button opens the user's real default browser instead of Edge WebView2.
+
 ## [1.4.1] - 2026-12-31
 
 ### Fixed

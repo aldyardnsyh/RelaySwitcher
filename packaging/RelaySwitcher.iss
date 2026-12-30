@@ -2,7 +2,7 @@
 ; Per-user installation under {localappdata}\RelaySwitcher (no admin UAC required).
 
 #ifndef AppVersion
-  #define AppVersion "1.4.1"
+  #define AppVersion "1.4.2"
 #endif
 
 #ifndef DistDir

@@ -992,6 +992,11 @@ class CloudflaredManager:
                 "ssh_available": bool(self._ssh_path),
                 "tailscale_available": bool(self._tailscale_path),
                 "action_url": self._tailscale_enable_url if self._active_provider == "tailscale" else "",
+                "needs_action": bool(
+                    self._active_provider == "tailscale"
+                    and self._tailscale_enable_url
+                    and not self._registered
+                ),
                 "public_url": self._public_url,
                 "pending_url": self._pending_url,
                 "error": self._error,
@@ -1511,8 +1516,32 @@ class CloudflaredManager:
         self._reader_thread.start()
 
         def _ts_watchdog() -> None:
-            if watchdog_cancel.wait(25.0):
-                return
+            # Initial 25s check; if Tailscale printed a 1-click Funnel activation URL,
+            # keep the process alive up to 180s total while the user approves in browser.
+            waited = 0.0
+            first_limit = 25.0
+            extended_limit = 180.0
+            while waited < extended_limit:
+                step = 5.0 if waited >= first_limit else min(5.0, first_limit - waited)
+                if watchdog_cancel.wait(step):
+                    return
+                waited += step
+                with self._lock:
+                    still_waiting = (
+                        self._generation == generation
+                        and self._proc is proc
+                        and self._state == "connecting"
+                        and not self._registered
+                        and not self._stop_requested
+                    )
+                    has_enable_url = bool(self._tailscale_enable_url)
+                if not still_waiting:
+                    return
+                if waited >= first_limit and not has_enable_url:
+                    break
+                if waited >= extended_limit:
+                    break
+
             with self._lock:
                 still_stuck = (
                     self._generation == generation
@@ -1521,14 +1550,21 @@ class CloudflaredManager:
                     and not self._registered
                     and not self._stop_requested
                 )
+                has_enable_url = bool(self._tailscale_enable_url)
             if still_stuck:
-                msg = (
-                    "Tailscale Funnel belum aktif dalam 25 detik. "
-                    "Pastikan Funnel sudah diizinkan di Tailscale Admin Console lalu klik Restart Tunnel."
-                )
-                with self._lock:
-                    if not self._tailscale_enable_url:
-                        self._tailscale_enable_url = "https://login.tailscale.com/admin/dns"
+                if has_enable_url:
+                    msg = (
+                        "Tailscale Funnel belum diaktifkan dalam 180 detik. "
+                        "Klik tombol aktivasi di samping untuk menyetujui di browser, lalu klik Restart Tunnel."
+                    )
+                else:
+                    msg = (
+                        "Tailscale Funnel belum aktif dalam 25 detik. "
+                        "Pastikan Funnel sudah diizinkan di Tailscale Admin Console lalu klik Restart Tunnel."
+                    )
+                    with self._lock:
+                        if not self._tailscale_enable_url:
+                            self._tailscale_enable_url = "https://login.tailscale.com/admin/dns"
                 self._log("error", msg)
                 job_to_close = self._pop_job_if_current(proc, generation)
                 self._terminate_proc_and_job(proc, job_to_close)
@@ -1561,6 +1597,9 @@ class CloudflaredManager:
                     return
                 self._registered = True
                 self._ready_connections = 1
+                self._tailscale_enable_url = ""
+                self._error = ""
+            self._emit_effective_state(force=True)
             threading.Thread(
                 target=self._verify_dns_and_mark_connected,
                 args=(url, generation, dns_cancel),
@@ -1579,9 +1618,18 @@ class CloudflaredManager:
                 en_match = TAILSCALE_ENABLE_RE.search(line)
                 if en_match:
                     enable_url = en_match.group(0).rstrip(".,])")
+                    should_emit = False
                     with self._lock:
                         if self._generation == generation:
                             self._tailscale_enable_url = enable_url
+                            if not ready_seen:
+                                self._error = (
+                                    "Klik tombol di samping untuk mengaktifkan Tailscale Funnel di browser (1x saja). "
+                                    "Relay otomatis terhubung begitu Anda menyetujui."
+                                )
+                                should_emit = True
+                    if should_emit:
+                        self._emit_effective_state(force=True)
 
                 if any(k in lower for k in ("funnel is not enabled", "enable funnel", "to allow funnel", "not enabled on your tailnet")):
                     fatal_msg = (

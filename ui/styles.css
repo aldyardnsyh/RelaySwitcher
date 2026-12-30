@@ -1067,6 +1067,12 @@ body {
   flex-wrap: wrap;
 }
 
+.alert-banner[data-tone="warn"] {
+  background: var(--warn-bg);
+  border-color: var(--warn-line);
+  color: var(--warn);
+}
+
 .alert-body p {
   margin: 2px 0 0;
   font-size: 0.81rem;

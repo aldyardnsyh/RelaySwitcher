@@ -669,7 +669,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         # state_payload exposes v5.0 RelaySwitcher name/version and tunnel health fields
         st = self.client.get("/api/state").json()
         self.assertEqual(st["app"]["name"], "RelaySwitcher")
-        self.assertEqual(st["app"]["version"], "1.4.1")
+        self.assertEqual(st["app"]["version"], "1.4.2")
         self.assertIn("dns_ready", st["tunnel"])
         self.assertIn("dns_status", st["tunnel"])
         self.assertIn("diagnostics", st["tunnel"])
@@ -831,7 +831,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertEqual(mcp_r.status_code, 200)
             payload_text = mcp_r.json()["result"]["content"][0]["text"]
             rs = json.loads(payload_text)
-            self.assertEqual(rs["version"], "1.4.1")
+            self.assertEqual(rs["version"], "1.4.2")
             self.assertIn("tunnel_health", rs)
             self.assertIn("opencode_sessions", rs)
             self.assertIn("gemini_quota", rs)
@@ -1624,6 +1624,94 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             )
             self.assertFalse(probe_lc["ok"])
             self.assertEqual(probe_lc.get("error_code"), "dns_local_cache")
+
+    def test_v142_tailscale_live_activation_and_open_action(self):
+        import io
+        import threading
+        import unittest.mock as umock
+        from cloudflared_manager import CloudflaredManager
+
+        # 1. POST /api/tunnel/open-action security & webbrowser.open validation
+        orig_snap = self.runtime.tunnel.snapshot
+        try:
+            # Remote forwarded request MUST be blocked with 403
+            r_remote = self.client.post(
+                "/api/tunnel/open-action",
+                headers={"x-forwarded-for": "203.0.113.44"},
+            )
+            self.assertEqual(r_remote.status_code, 403)
+
+            # Empty action_url -> 422
+            self.runtime.tunnel.snapshot = lambda: {"action_url": ""}
+            self.assertEqual(self.client.post("/api/tunnel/open-action").status_code, 422)
+
+            # Non-Tailscale & lookalike subdomain URLs -> 422
+            for evil_url in (
+                "http://login.tailscale.com/f/funnel?node=abc",
+                "https://evil.example.com/phish",
+                "https://login.tailscale.com.evil.com/f/funnel?node=abc",
+            ):
+                self.runtime.tunnel.snapshot = lambda u=evil_url: {"action_url": u}
+                self.assertEqual(self.client.post("/api/tunnel/open-action").status_code, 422)
+
+            # Valid Tailscale activation URL -> opens default browser
+            valid_url = "https://login.tailscale.com/f/funnel?node=abc123"
+            self.runtime.tunnel.snapshot = lambda: {"action_url": valid_url, "needs_action": True}
+            with umock.patch("hub_core.webbrowser.open", return_value=True) as m_open:
+                r_ok = self.client.post("/api/tunnel/open-action")
+                self.assertEqual(r_ok.status_code, 200)
+                self.assertEqual(r_ok.json(), {"ok": True, "url": valid_url})
+                m_open.assert_called_once_with(valid_url)
+        finally:
+            self.runtime.tunnel.snapshot = orig_snap
+
+        # 2. _read_tailscale_output emits action_url + needs_action immediately and clears on ready
+        emitted: list[dict] = []
+        cm = CloudflaredManager(on_state_change=lambda _st: emitted.append(cm.snapshot()))
+
+        class _FakeProc:
+            def __init__(self, lines: list[str]):
+                self.pid = 55555
+                self.stdout = io.StringIO("\n".join(lines) + "\n")
+
+            def poll(self):
+                return 0
+
+            def wait(self, timeout=2):
+                return 0
+
+        fake_proc = _FakeProc([
+            "Funnel is not enabled on your tailnet. To enable, visit: https://login.tailscale.com/f/funnel?node=abc",
+            "Available on the internet: https://pc.tail.ts.net",
+        ])
+        cm._active_provider = "tailscale"
+        cm._generation = 7
+        cm._proc = fake_proc
+        cm._state = "connecting"
+        cm._registered = False
+        cm._stop_requested = False
+
+        with umock.patch.object(cm, "_verify_dns_and_mark_connected", lambda *a, **kw: None):
+            cm._read_tailscale_output(
+                fake_proc,
+                "https://pc.tail.ts.net",
+                7,
+                threading.Event(),
+                threading.Event(),
+            )
+
+        saw_prompt = any(
+            s.get("action_url") == "https://login.tailscale.com/f/funnel?node=abc"
+            and s.get("needs_action") is True
+            for s in emitted
+        )
+        self.assertTrue(saw_prompt, f"Expected live needs_action emit, got: {emitted}")
+        # After ready fired, action_url, needs_action, and error must be cleared
+        cleared = any(
+            s.get("action_url") == "" and s.get("needs_action") is False and s.get("error") == ""
+            for s in emitted[-2:]
+        )
+        self.assertTrue(cleared, f"Expected prompt cleared on ready, got tail: {emitted[-2:]}")
 
 
 if __name__ == "__main__":

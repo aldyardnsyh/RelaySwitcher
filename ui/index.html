@@ -328,18 +328,16 @@
         >
           <div class="alert-banner" id="tunnel-error-banner" role="alert" hidden>
             <div class="alert-body">
-              <strong>Tunnel tidak aktif</strong>
+              <strong id="tunnel-banner-title">Tunnel tidak aktif</strong>
               <p id="tunnel-error-text"></p>
             </div>
             <div class="alert-actions">
-              <a
+              <button
+                type="button"
                 class="btn btn-primary btn-sm"
                 id="btn-tunnel-action-link"
-                href="#"
-                target="_blank"
-                rel="noopener noreferrer"
                 hidden
-              >Buka Tailscale</a>
+              >Aktifkan Funnel di Browser</button>
               <button type="button" class="btn btn-secondary btn-sm" id="btn-error-retry">
                 Coba Lagi
               </button>

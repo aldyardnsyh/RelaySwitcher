@@ -12,6 +12,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+import webbrowser
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,7 +82,7 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.4.2"
 APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
 APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
@@ -3049,6 +3050,7 @@ class HubRuntime:
                 "ssh_available": bool(tunnel_snap.get("ssh_available", False)),
                 "tailscale_available": bool(tunnel_snap.get("tailscale_available", False)),
                 "action_url": str(tunnel_snap.get("action_url", "")),
+                "needs_action": bool(tunnel_snap.get("needs_action", False)),
                 "public_url": tunnel_snap["public_url"],
                 "pending_url": tunnel_snap.get("pending_url", ""),
                 "error": tunnel_snap["error"],
@@ -3459,6 +3461,24 @@ def build_app(runtime: HubRuntime) -> object:
     async def api_tunnel_diagnose(_: Request):
         diag = await asyncio.to_thread(runtime.tunnel.diagnose, runtime.tunnel_port)
         return JSONResponse(diag)
+
+    async def api_tunnel_open_action(_: Request):
+        url = str(runtime.tunnel.snapshot().get("action_url") or "").strip()
+        if not url:
+            return JSONResponse(
+                _error_body("unprocessable_entity", "Tidak ada tautan aktivasi Tailscale yang aktif."),
+                status_code=422,
+            )
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        allowed_prefixes = ("https://login.tailscale.com/", "https://tailscale.com/")
+        if parsed.scheme != "https" or host not in ("login.tailscale.com", "tailscale.com") or not url.startswith(allowed_prefixes):
+            return JSONResponse(
+                _error_body("unprocessable_entity", "URL aktivasi tidak diizinkan (hanya domain resmi tailscale.com)."),
+                status_code=422,
+            )
+        opened = await asyncio.to_thread(webbrowser.open, url)
+        return JSONResponse({"ok": bool(opened), "url": url})
 
     async def api_opencode_sessions(request: Request):
         raw_limit = request.query_params.get("limit", "30").strip()
@@ -4551,6 +4571,7 @@ def build_app(runtime: HubRuntime) -> object:
         Route("/api/tunnel/restart", api_tunnel_restart, methods=["POST"]),
         Route("/api/tunnel/stop", api_tunnel_stop, methods=["POST"]),
         Route("/api/tunnel/diagnose", api_tunnel_diagnose, methods=["POST"]),
+        Route("/api/tunnel/open-action", api_tunnel_open_action, methods=["POST"]),
         Route("/api/opencode/sessions", api_opencode_sessions, methods=["GET"]),
         Route("/api/opencode/sessions/{task_id:int}/log", api_opencode_session_log, methods=["GET"]),
         Route("/api/opencode/sessions/{task_id:int}/stop", api_opencode_session_stop, methods=["POST"]),

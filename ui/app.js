@@ -3055,36 +3055,55 @@ function renderState(data) {
       : "Belum dipasang ke Antigravity";
   }
 
-  // Error banner (also surface clear notice for DNS NXDOMAIN & 1-click Tailscale action link)
+  // Error banner (also surface clear notice for DNS NXDOMAIN & 1-click Tailscale activation)
   const errBanner = $("#tunnel-error-banner");
-  const actionLink = $("#btn-tunnel-action-link");
+  const bannerTitle = $("#tunnel-banner-title");
+  const actionBtn = $("#btn-tunnel-action-link");
   const rawActionUrl = String(data.tunnel.action_url || "").trim();
   const safeTailscaleUrl =
     rawActionUrl.startsWith("https://tailscale.com/") || rawActionUrl.startsWith("https://login.tailscale.com/")
       ? rawActionUrl
       : "";
-  if (actionLink) {
-    if (safeTailscaleUrl && (tState === "error" || tState === "connecting")) {
-      actionLink.href = safeTailscaleUrl;
-      actionLink.textContent = safeTailscaleUrl.includes("/download")
+  const needsAction = Boolean(data.tunnel.needs_action);
+  const showActionBanner = Boolean(safeTailscaleUrl && (needsAction || tState === "connecting" || tState === "error"));
+
+  if (actionBtn) {
+    if (showActionBanner) {
+      actionBtn.textContent = safeTailscaleUrl.includes("/download")
         ? "Download Tailscale"
-        : "Aktifkan Funnel";
-      actionLink.hidden = false;
+        : "Aktifkan Funnel di Browser";
+      actionBtn.hidden = false;
     } else {
-      actionLink.hidden = true;
-      actionLink.href = "#";
+      actionBtn.hidden = true;
     }
   }
-  if (tState === "error" && data.tunnel.error) {
+  if (showActionBanner) {
+    const isWarn = tState === "connecting" || needsAction;
+    if (bannerTitle) {
+      bannerTitle.textContent = isWarn
+        ? "Perlu aktivasi 1-klik di Tailscale"
+        : "Tunnel tidak aktif";
+    }
+    errBanner.dataset.tone = tState === "error" ? "err" : "warn";
+    $("#tunnel-error-text").textContent =
+      data.tunnel.error ||
+      "Klik tombol di samping untuk mengaktifkan Funnel di browser (1x saja). Relay otomatis terhubung begitu Anda menyetujui.";
+    errBanner.hidden = false;
+  } else if (tState === "error" && data.tunnel.error) {
+    if (bannerTitle) bannerTitle.textContent = "Tunnel tidak aktif";
+    errBanner.dataset.tone = "err";
     $("#tunnel-error-text").textContent = data.tunnel.error;
     errBanner.hidden = false;
   } else if (tState === "dns_error") {
+    if (bannerTitle) bannerTitle.textContent = "Tunnel tidak aktif";
+    errBanner.dataset.tone = "err";
     $("#tunnel-error-text").textContent =
       data.tunnel.diagnostics?.recommended_action ||
       "Hostname Quick Tunnel belum terdaftar di DNS Cloudflare (NXDOMAIN). URL ini belum bisa diakses Gemini. Klik Restart Tunnel atau gunakan Named Tunnel.";
     errBanner.hidden = false;
   } else {
     errBanner.hidden = true;
+    delete errBanner.dataset.tone;
   }
 
   // Band 3: Gemini focal panel
@@ -5771,6 +5790,14 @@ function bindEvents() {
   };
   $("#btn-restart-tunnel").addEventListener("click", doRestart);
   $("#btn-error-retry").addEventListener("click", doRestart);
+  $("#btn-tunnel-action-link")?.addEventListener("click", async () => {
+    try {
+      await apiFetch("/api/tunnel/open-action", { method: "POST" });
+      showToast("Membuka halaman aktivasi Tailscale di browser...");
+    } catch (err) {
+      showToast(err.message || "Gagal membuka halaman aktivasi Tailscale di browser.");
+    }
+  });
 
   $("#select-tunnel-provider")?.addEventListener("change", async (ev) => {
     const sel = ev.currentTarget;
