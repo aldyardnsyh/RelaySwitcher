@@ -40,6 +40,92 @@ MODELS_PROBE_TIMEOUT_SECONDS = 20
 _INACTIVE_MODEL_STATUSES = frozenset({"deprecated", "disabled", "retired", "inactive", "archived"})
 _REASONING_EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
+# Transparent benchmark registry grounded in published evaluations (Dec 2026).
+# Never invent or extrapolate scores: stealth/unbenchmarked models stay "unverified".
+# benchmark_score (0..100) drives primary ranking; context/metadata act only as small tie-breakers (max +8).
+BENCHMARK_REGISTRY: dict[str, dict[str, Any]] = {
+    "opencode/muse-ember-1.1-free": {
+        "benchmark_status": "verified",
+        "benchmark_score": 92,
+        "benchmark_summary": "AA v5 ~40.8-41 (max), Coding Agent Index v2.1: 46",
+        "benchmark_source": "Artificial Analysis",
+        "identity": "Meta Muse Ember 1.1 (Dec 2026)",
+    },
+    "opencode/deepseek-v4.1-flash-free": {
+        "benchmark_status": "verified",
+        "benchmark_score": 90,
+        "benchmark_summary": "AA ~40 (1214/max), GPQA-D 90.9-93.4%, LiveCodeBench 91.6%",
+        "benchmark_source": "Artificial Analysis / DeepSeek / Hugging Face",
+        "identity": "DeepSeek-V4.1-Flash-1214 (552B MoE)",
+    },
+    "opencode/flint-v1.1-free": {
+        "benchmark_status": "partial",
+        "benchmark_score": 78,
+        "benchmark_summary": "Vendor: SWE-bench Verified 76.6%, Terminal-Bench 2.1 64.5%, MCP-Atlas 66.8%",
+        "benchmark_source": "Recursive / Ollama (vendor-reported, no AA v5 yet)",
+        "identity": "Recursive Flint 1.1 (39.8B MoE)",
+    },
+    "opencode/mimo-v2.6-flash-free": {
+        "benchmark_status": "partial",
+        "benchmark_score": 74,
+        "benchmark_summary": "SWE-bench Verified 73.4-74.8% (provider/tracker, no standalone AA v5)",
+        "benchmark_source": "OpenRouter / BenchLM / Xiaomi",
+        "identity": "Xiaomi MiMo-V2.6-Flash (309B MoE)",
+    },
+    "opencode/nemotron-3.5-super-vl-free": {
+        "benchmark_status": "verified",
+        "benchmark_score": 62,
+        "benchmark_summary": "AA v5.1.1: 13 (v4.3.2: 26); Vendor: SWE-V 71.1%, LCB v6 88.2%, GPQA-D 89.5%",
+        "benchmark_source": "Artificial Analysis / NVIDIA (discrepancy noted)",
+        "identity": "NVIDIA Nemotron 3.5 Super VL (120B MoE)",
+    },
+    "opencode/hy4-flash-free": {
+        "benchmark_status": "verified",
+        "benchmark_score": 58,
+        "benchmark_summary": "AA ~22; Vendor: Terminal-Bench 4.0 44.4%, DeepSWE v1.1 74.9%",
+        "benchmark_source": "Artificial Analysis / Tencent",
+        "identity": "Tencent Hy4 Flash (220B MoE)",
+    },
+    "opencode/nemotron-3.5-lightning-free": {
+        "benchmark_status": "verified",
+        "benchmark_score": 54,
+        "benchmark_summary": "AA ~24; SWE-bench Verified 51.6-52.8%, GPQA-D 75.4%, TB 2.1 24.6%",
+        "benchmark_source": "Artificial Analysis / NVIDIA",
+        "identity": "NVIDIA Nemotron 3.5 Lightning (30B MoE)",
+    },
+    "opencode/big-pickle": {
+        "benchmark_status": "unverified",
+        "benchmark_score": 32,
+        "benchmark_summary": "Belum terpublikasi (model stealth / anonim; hindari data sensitif)",
+        "benchmark_source": "OpenCode Zen (stealth)",
+        "identity": "OpenCode Zen stealth alias",
+    },
+    "opencode/iceman-free": {
+        "benchmark_status": "unverified",
+        "benchmark_score": 30,
+        "benchmark_summary": "Belum terpublikasi (model stealth / anonim; hindari data sensitif)",
+        "benchmark_source": "OpenCode Zen (stealth)",
+        "identity": "OpenCode Zen stealth alias",
+    },
+}
+
+_DEFAULT_UNVERIFIED_BENCHMARK: dict[str, Any] = {
+    "benchmark_status": "unverified",
+    "benchmark_score": 30,
+    "benchmark_summary": "Belum terpublikasi / belum dibenchmark di registry",
+    "benchmark_source": "Tidak tersedia",
+    "identity": "",
+}
+
+
+def get_benchmark_info(model_id: str) -> dict[str, Any]:
+    """Return transparent benchmark registry metadata for `model_id` (never guesses scores)."""
+    clean_id = str(model_id or "").strip()
+    info = BENCHMARK_REGISTRY.get(clean_id) or BENCHMARK_REGISTRY.get(clean_id.lower())
+    if info is not None:
+        return dict(info)
+    return dict(_DEFAULT_UNVERIFIED_BENCHMARK)
+
 _ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _LOG_FILE_RE = re.compile(r"^opencode-task-(\d+)\.log$")
 _HEADER_RE = re.compile(r"===== RELAY OPENCODE (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) =====")
@@ -292,95 +378,58 @@ def _format_ctx_short(tokens: int) -> str:
     return str(n) if n > 0 else "-"
 
 
-def _score_free_model(model: dict[str, Any], in_cooldown: bool) -> tuple[int, str]:
-    """Score a free active model: reasoning/thinking first, then toolcall & context window."""
-    score = 0
-    reasons: list[str] = []
+def _score_free_model(model: dict[str, Any], in_cooldown: bool) -> tuple[int, str, dict[str, Any]]:
+    """Score a free active model: verified coding/reasoning benchmarks FIRST, metadata as tie-breaker only."""
+    model_id = str(model.get("id") or "")
+    bench = get_benchmark_info(model_id)
+    bench_status = str(bench["benchmark_status"])
+    bench_score = int(bench["benchmark_score"])
+    bench_summary = str(bench["benchmark_summary"])
 
-    reasoning = bool(model.get("reasoning"))
-    thinking = bool(model.get("thinking"))
-    interleaved = bool(model.get("interleaved"))
-    toolcall = bool(model.get("toolcall"))
-    efforts = [str(e).lower() for e in (model.get("reasoning_efforts") or [])]
+    # Small capped tie-breaker (+8 max) so 1M context or metadata flags NEVER outrank stronger benchmarks.
+    tie_bonus = 0
+    tags: list[str] = []
+    if bool(model.get("toolcall")):
+        tie_bonus += 3
+        tags.append("Toolcall")
     ctx = int(model.get("context_length") or 0)
-    max_out = int(model.get("max_output") or 0)
-    rel = str(model.get("release_date") or "")
-
-    # 1. Reasoning & thinking depth (primary priority)
-    if reasoning:
-        score += 30
-        if thinking:
-            score += 12
-            if "max" in efforts:
-                score += 7
-                reasons.append("Reasoning+Thinking (max)")
-            elif "xhigh" in efforts:
-                score += 7
-                reasons.append("Reasoning+Thinking (xhigh)")
-            elif "high" in efforts:
-                score += 4
-                reasons.append("Reasoning+Thinking (high)")
-            elif interleaved:
-                reasons.append("Reasoning+Thinking")
-            else:
-                reasons.append("Reasoning+Thinking")
-        else:
-            reasons.append("Reasoning")
-    elif thinking:
-        score += 18
-        reasons.append("Thinking")
-    if interleaved:
-        score += 6
-
-    # 2. Agentic tool-calling capability
-    if toolcall:
-        score += 15
-        reasons.append("Toolcall")
-
-    # 3. Context window & max output capacity (secondary priority for fallbacks/long repos)
     if ctx >= 1_000_000:
-        score += 16
-    elif ctx >= 500_000:
-        score += 12
+        tie_bonus += 2
     elif ctx >= 250_000:
-        score += 9
-    elif ctx >= 180_000:
-        score += 6
-    elif ctx >= 100_000:
-        score += 3
+        tie_bonus += 1
     if ctx > 0:
-        reasons.append(f"{_format_ctx_short(ctx)} ctx")
+        tags.append(f"{_format_ctx_short(ctx)} ctx")
+    if bool(model.get("reasoning")):
+        tie_bonus += 2
+    if bool(model.get("interleaved")):
+        tie_bonus += 1
 
-    if max_out >= 200_000:
-        score += 6
-        reasons.append(f"{_format_ctx_short(max_out)} out")
-    elif max_out >= 100_000:
-        score += 4
-        reasons.append(f"{_format_ctx_short(max_out)} out")
-    elif max_out >= 60_000:
-        score += 2
+    total = bench_score + min(8, tie_bonus)
 
-    # 4. Recency bonus
-    if rel.startswith("2026-"):
-        score += 4
-    elif rel.startswith("2025-"):
-        score += 2
+    status_tag = {
+        "verified": "Terverifikasi",
+        "partial": "Parsial",
+        "unverified": "Stealth/Unverified",
+    }.get(bench_status, "Unverified")
 
-    # 5. Live availability penalty when in cooldown
+    reason_parts = [status_tag, bench_summary]
+    if tags:
+        reason_parts.append(" | ".join(tags))
     if in_cooldown:
-        score -= 40
-        reasons.append("Cooldown")
+        total -= 60
+        reason_parts.append("Cooldown")
 
-    return (score, " | ".join(reasons) or "Free tier")
+    return (int(total), " | ".join(reason_parts), bench)
 
 
 def rank_free_models(
     models: list[dict[str, Any]],
     cooldowns: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """Filter to active genuinely free models and rank by reasoning/thinking, toolcall, and context."""
+    """Filter to active genuinely free models and rank benchmark-first (verified > partial > unverified)."""
     cd_map = cooldowns if isinstance(cooldowns, dict) else {}
-    scored: list[tuple[tuple[int, int, int, str, str], dict[str, Any]]] = []
+    scored: list[tuple[tuple[int, int, int, int, str], dict[str, Any]]] = []
+    status_priority = {"verified": 2, "partial": 1, "unverified": 0}
 
     for raw in models or []:
         if not isinstance(raw, dict):
@@ -395,7 +444,7 @@ def rank_free_models(
         if not is_free_model(model_id, rec):
             continue
         cd = cd_map.get(model_id)
-        score, rank_reason = _score_free_model(rec, in_cooldown=cd is not None)
+        score, rank_reason, bench = _score_free_model(rec, in_cooldown=cd is not None)
         entry = {
             "id": rec["id"],
             "provider": rec["provider"],
@@ -411,17 +460,22 @@ def rank_free_models(
             "context_length": int(rec["context_length"]),
             "max_output": int(rec["max_output"]),
             "release_date": str(rec["release_date"]),
+            "benchmark_status": str(bench["benchmark_status"]),
+            "benchmark_score": int(bench["benchmark_score"]),
+            "benchmark_summary": str(bench["benchmark_summary"]),
+            "benchmark_source": str(bench["benchmark_source"]),
             "score": int(score),
             "rank": 0,
             "rank_reason": rank_reason,
             "cooldown": cd,
         }
-        # Higher score, bigger context, bigger output, newer release date, then ID ascending
+        # Rank strictly by total score (benchmark-driven), then raw benchmark_score,
+        # verification level, context tie-breaker, then ID ascending.
         sort_key = (
             -entry["score"],
+            -entry["benchmark_score"],
+            -status_priority.get(entry["benchmark_status"], 0),
             -entry["context_length"],
-            -entry["max_output"],
-            "".join(chr(255 - ord(c)) for c in entry["release_date"]) if entry["release_date"] else "~",
             entry["id"],
         )
         scored.append((sort_key, entry))
