@@ -864,12 +864,15 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         self.assertEqual(r_free.json()["models"][0]["id"], "opencode/free-reasoner")
         self.assertTrue(r_free.json()["free_only_filter"])
 
-        # GET /api/gemini/quota (honest defaults, never live, never scrapes cookies)
+        # GET /api/gemini/quota (honest defaults, 2-window % digunakan, never live, never scrapes cookies)
         g0 = self.client.get("/api/gemini/quota")
         self.assertEqual(g0.status_code, 200)
         self.assertTrue(g0.json()["ok"])
         self.assertFalse(g0.json()["is_live"])
         self.assertFalse(g0.json()["cookie_scraping_enabled"])
+        self.assertIn("current_used_pct", g0.json())
+        self.assertIn("weekly_used_pct", g0.json())
+        self.assertNotIn("prompts_remaining", g0.json())
 
         # Remote forwarded access MUST be blocked with 403
         self.assertEqual(
@@ -881,31 +884,174 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             403,
         )
 
-        # Validation rejects source="live", out-of-range %, and unknown action
+        # Validation rejects source="live", out-of-range %, bad scope, and unknown action
         self.assertEqual(self.client.post("/api/gemini/quota", json={"source": "live"}).status_code, 422)
-        self.assertEqual(self.client.post("/api/gemini/quota", json={"remaining_pct": 150}).status_code, 422)
+        self.assertEqual(self.client.post("/api/gemini/quota", json={"current_used_pct": 150}).status_code, 422)
+        self.assertEqual(self.client.post("/api/gemini/quota", json={"weekly_used_pct": -5}).status_code, 422)
+        self.assertEqual(self.client.post("/api/gemini/quota", json={"action": "mark_reset", "scope": "monthly"}).status_code, 422)
         self.assertEqual(self.client.post("/api/gemini/quota", json={"action": "bogus"}).status_code, 422)
 
-        # Update + record_429 + mark_reset flow
+        # 2-window update + scoped record_429 + scoped mark_reset flow
         g_up = self.client.post(
             "/api/gemini/quota",
-            json={"plan_tier": "ai_pro", "remaining_pct": 40, "prompts_remaining": 12, "note": "Manual check"},
+            json={
+                "plan_tier": "ai_pro",
+                "current_used_pct": 15,
+                "weekly_used_pct": 93,
+                "note": "Manual check",
+            },
         )
         self.assertEqual(g_up.status_code, 200)
         self.assertEqual(g_up.json()["plan_tier"], "ai_pro")
-        self.assertEqual(g_up.json()["remaining_pct"], 40.0)
-        self.assertEqual(g_up.json()["prompts_remaining"], 12)
+        self.assertEqual(g_up.json()["current_used_pct"], 15.0)
+        self.assertEqual(g_up.json()["weekly_used_pct"], 93.0)
+        self.assertEqual(g_up.json()["remaining_pct"], 7.0)
         self.assertFalse(g_up.json()["is_live"])
 
-        g_429 = self.client.post("/api/gemini/quota", json={"action": "record_429", "retry_after_seconds": 3600})
+        g_429 = self.client.post(
+            "/api/gemini/quota",
+            json={"action": "record_429", "scope": "current", "retry_after_seconds": 3600},
+        )
         self.assertEqual(g_429.status_code, 200)
         self.assertTrue(g_429.json()["rate_limit_active"])
         self.assertEqual(g_429.json()["source"], "event_429")
+        self.assertEqual(g_429.json()["current_used_pct"], 100.0)
+        self.assertEqual(g_429.json()["weekly_used_pct"], 93.0)
 
-        g_rst = self.client.post("/api/gemini/quota", json={"action": "mark_reset", "remaining_pct": 100})
-        self.assertEqual(g_rst.status_code, 200)
-        self.assertFalse(g_rst.json()["rate_limit_active"])
-        self.assertEqual(g_rst.json()["remaining_pct"], 100.0)
+        g_rst_cur = self.client.post("/api/gemini/quota", json={"action": "mark_reset", "scope": "current"})
+        self.assertEqual(g_rst_cur.status_code, 200)
+        self.assertEqual(g_rst_cur.json()["current_used_pct"], 0.0)
+        self.assertEqual(g_rst_cur.json()["weekly_used_pct"], 93.0)
+
+        g_rst_both = self.client.post("/api/gemini/quota", json={"action": "mark_reset", "scope": "both"})
+        self.assertEqual(g_rst_both.status_code, 200)
+        self.assertFalse(g_rst_both.json()["rate_limit_active"])
+        self.assertEqual(g_rst_both.json()["current_used_pct"], 0.0)
+        self.assertEqual(g_rst_both.json()["weekly_used_pct"], 0.0)
+        self.assertEqual(g_rst_both.json()["remaining_pct"], 100.0)
+
+    def test_v50_update_checker_and_benchmark_first_ranking(self):
+        from opencode_dispatcher import rank_free_models
+
+        # Benchmark-first ranking: unverified 2M-context model MUST NOT beat verified coding/reasoning models
+        ranked = rank_free_models(
+            [
+                {
+                    "id": "opencode/new-unverified-2m-free",
+                    "provider": "opencode",
+                    "is_free": True,
+                    "reasoning": True,
+                    "thinking": True,
+                    "toolcall": True,
+                    "context_length": 2000000,
+                },
+                {
+                    "id": "opencode/deepseek-v4.1-flash-free",
+                    "provider": "opencode",
+                    "is_free": True,
+                    "reasoning": True,
+                    "thinking": True,
+                    "toolcall": True,
+                    "context_length": 200000,
+                },
+                {
+                    "id": "opencode/muse-ember-1.1-free",
+                    "provider": "opencode",
+                    "is_free": True,
+                    "reasoning": True,
+                    "thinking": True,
+                    "toolcall": True,
+                    "context_length": 1000000,
+                },
+            ]
+        )
+        self.assertEqual(ranked[0]["id"], "opencode/muse-ember-1.1-free")
+        self.assertEqual(ranked[1]["id"], "opencode/deepseek-v4.1-flash-free")
+        self.assertEqual(ranked[2]["id"], "opencode/new-unverified-2m-free")
+        self.assertEqual(ranked[0]["benchmark_status"], "verified")
+        self.assertEqual(ranked[2]["benchmark_status"], "unverified")
+        self.assertIn("benchmark_summary", ranked[0])
+        self.assertIn("benchmark_source", ranked[0])
+
+        # API pass-through of benchmark fields
+        self.runtime.opencode_manager.list_models = lambda force_refresh=False: {
+            "ok": True,
+            "source": "cache",
+            "fetched_at": "2026-12-30T11:00:00Z",
+            "free_only_supported": True,
+            "models": ranked,
+            "free_models": ranked,
+            "recommended_primary_free": ranked[0]["id"],
+            "fallback_free_chain": [m["id"] for m in ranked[1:]],
+            "cooldowns": {},
+            "error": "",
+        }
+        rm = self.client.get("/api/opencode/models")
+        self.assertEqual(rm.status_code, 200)
+        fm0 = rm.json()["free_models"][0]
+        self.assertEqual(fm0["benchmark_status"], "verified")
+        self.assertIn("benchmark_score", fm0)
+        self.assertIn("benchmark_summary", fm0)
+        self.assertIn("benchmark_source", fm0)
+
+        # GET /api/update/check: mocked GitHub release -> update available + cached + offline + 403 remote
+        calls = {"n": 0}
+
+        def _fake_fetch(url: str, headers: dict, timeout: float) -> dict:
+            calls["n"] += 1
+            return {
+                "tag_name": "v5.1.0",
+                "name": "RelaySwitcher 5.1.0",
+                "html_url": "https://github.com/aldyardnsyh/RelaySwitcher/releases/tag/v5.1.0",
+                "published_at": "2027-01-01T00:00:00Z",
+                "body": "Installer and benchmark ranking polish.",
+                "assets": [
+                    {
+                        "name": "RelaySwitcher-Setup-5.1.0-win64.exe",
+                        "browser_download_url": "https://github.com/aldyardnsyh/RelaySwitcher/releases/download/v5.1.0/RelaySwitcher-Setup-5.1.0-win64.exe",
+                    },
+                    {
+                        "name": "RelaySwitcher-5.1.0-win64-portable.zip",
+                        "browser_download_url": "https://github.com/aldyardnsyh/RelaySwitcher/releases/download/v5.1.0/RelaySwitcher-5.1.0-win64-portable.zip",
+                    },
+                ],
+            }
+
+        self.runtime.update_checker._fetch_json = _fake_fetch
+        r_upd = self.client.get("/api/update/check?refresh=1")
+        self.assertEqual(r_upd.status_code, 200)
+        uj = r_upd.json()
+        self.assertTrue(uj["ok"])
+        self.assertTrue(uj["update_available"])
+        self.assertEqual(uj["latest_version"], "5.1.0")
+        self.assertEqual(uj["source"], "github")
+        self.assertEqual(uj["installer_name"], "RelaySwitcher-Setup-5.1.0-win64.exe")
+
+        # Second call uses cache (no extra network fetch)
+        r_cached = self.client.get("/api/update/check")
+        self.assertEqual(r_cached.status_code, 200)
+        self.assertEqual(calls["n"], 1)
+
+        # state_payload includes update_status without extra fetch
+        st = self.client.get("/api/state").json()
+        self.assertIn("update_status", st)
+        self.assertEqual(st["update_status"]["latest_version"], "5.1.0")
+
+        # Offline error handled gracefully
+        def _offline_fetch(_url: str, _headers: dict, _timeout: float) -> dict:
+            raise OSError("network unreachable")
+
+        self.runtime.update_checker._fetch_json = _offline_fetch
+        r_off = self.client.get("/api/update/check?refresh=1")
+        self.assertEqual(r_off.status_code, 200)
+        self.assertFalse(r_off.json()["ok"])
+        self.assertEqual(r_off.json()["source"], "offline")
+
+        # Remote forwarded request MUST be blocked with 403
+        self.assertEqual(
+            self.client.get("/api/update/check", headers={"x-forwarded-for": "203.0.113.5"}).status_code,
+            403,
+        )
 
 
 if __name__ == "__main__":
