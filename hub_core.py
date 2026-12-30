@@ -74,6 +74,7 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
+APP_VERSION = "1.0.0"
 APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
 APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
@@ -1686,7 +1687,7 @@ mcp = MCPServer(
     title="RelaySwitcher",
     description="Orchestrator <-> Specialist Executor Swarm Bridge between Gemini, Antigravity Desktop, and OpenCode.",
     icons=_build_mcp_icons(),
-    version="5.0.0",
+    version=APP_VERSION,
     instructions=(
         "Active Orchestrator <-> Specialist Executor Swarm Bridge between Gemini, Antigravity Desktop, and OpenCode. "
         "Covers 19+ specialist roles across ALL domains: engineering (architect, frontend, backend, devops, security, "
@@ -2616,7 +2617,7 @@ def relay_status(refresh: bool = False) -> dict:
         local_mcp_url = f"http://127.0.0.1:{int(cfg.get('port', 8765))}/mcp"
     return {
         "ok": True,
-        "version": "5.0.0",
+        "version": APP_VERSION,
         "refresh_queued": queued,
         "rate_limited": rate_limited,
         "retry_after_seconds": retry_after,
@@ -2859,7 +2860,7 @@ class HubRuntime:
             save_cache=lambda k, v: _get_store().set_cache(k, v),
         )
         self.update_checker = UpdateCheckerService(
-            current_version="5.0.0",
+            current_version=APP_VERSION,
             load_cache=lambda k: _get_store().get_cache(k),
             save_cache=lambda k, v: _get_store().set_cache(k, v),
         )
@@ -2926,7 +2927,7 @@ class HubRuntime:
         return {
             "app": {
                 "name": "RelaySwitcher",
-                "version": "5.0.0",
+                "version": APP_VERSION,
                 "publisher": APP_PUBLISHER,
                 "copyright": APP_COPYRIGHT,
                 "port": self.port,

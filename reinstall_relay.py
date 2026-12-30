@@ -30,7 +30,7 @@ import hub_core
 import install_shortcuts
 from agy_dispatcher import AgyBridgeManager
 
-EXPECTED_VERSION = "5.0.0"
+EXPECTED_VERSION = "1.0.0"
 EXPECTED_ROLE_SUBSET = {"crawler", "researcher", "analyst", "fact-checker", "planner", "communicator"}
 EXPECTED_ROLE_COUNT_MIN = 19
 EXPECTED_TOOL_COUNT = 16
