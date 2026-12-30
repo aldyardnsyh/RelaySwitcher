@@ -1,0 +1,1316 @@
+"""Managed Cloudflare Tunnel runner (zero console window, resilience fallback, DNS verify, zero orphans)."""
+
+from __future__ import annotations
+
+import ctypes
+from ctypes import wintypes
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+from typing import Callable
+
+# Exclude control/apex hosts (api.trycloudflare.com, www.trycloudflare.com) so error logs
+# can never be mistaken for an assigned Quick Tunnel URL.
+TRYCLOUDFLARE_RE = re.compile(
+    r"https://(?!api\.|www\.)[a-z0-9-]+\.trycloudflare\.com\b",
+    re.IGNORECASE,
+)
+METRICS_ADDR_RE = re.compile(r"127\.0\.0\.1:(\d+)")
+
+TUNNEL_PROTOCOL = "http2"
+TUNNEL_EDGE_IP_VERSION = "4"
+TUNNEL_METRICS_ADDR = "127.0.0.1:0"
+DEFAULT_PID_FILE = Path(__file__).parent.resolve() / "cloudflared.pid"
+
+# Standard Cloudflare transport/address-family fallback sequence (no IP rotation or spoofing).
+FALLBACK_PROFILES: tuple[tuple[str, str], ...] = (
+    ("http2", "4"),
+    ("quic", "4"),
+    ("http2", "auto"),
+    ("quic", "auto"),
+)
+
+# Exponential backoff settings for unexpected exits (never a tight restart loop)
+MAX_AUTO_RETRIES = 5
+BACKOFF_BASE_SECONDS = 2.0
+BACKOFF_MAX_SECONDS = 60.0
+RATE_LIMIT_BACKOFF_BASE_SECONDS = 30.0
+RATE_LIMIT_BACKOFF_MAX_SECONDS = 180.0
+HEALTHY_UPTIME_RESET_SECONDS = 15.0
+CONNECT_TIMEOUT_SECONDS = 35.0
+
+# DNS verification timing (avoid hammering early NXDOMAIN negative cache, SOA TTL ~60s)
+DNS_INITIAL_DELAY_SECONDS = 1.0
+DNS_VERIFY_DELAYS: tuple[float, ...] = (3.0, 4.0)
+DNS_BG_RECHECK_INTERVALS: tuple[float, ...] = (15.0, 20.0, 30.0, 30.0, 45.0, 60.0)
+
+# Loopback-only diagnostic DNS probe targets
+DIAG_DNS_HOSTS: tuple[str, ...] = (
+    "api.trycloudflare.com",
+    "region1.v2.argotunnel.com",
+    "region2.v2.argotunnel.com",
+)
+PROXY_ENV_KEYS: tuple[str, ...] = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+)
+
+# Win32 constants for Job Object & process inspection
+_JOB_OBJECT_EXTENDED_LIMIT_INFO = 9
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+_PROCESS_TERMINATE = 0x0001
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_SYNCHRONIZE = 0x00100000
+
+
+if sys.platform == "win32":
+    class _IO_COUNTERS(ctypes.Structure):
+        _fields_ = [
+            ("ReadOperationCount", ctypes.c_uint64),
+            ("WriteOperationCount", ctypes.c_uint64),
+            ("OtherOperationCount", ctypes.c_uint64),
+            ("ReadTransferCount", ctypes.c_uint64),
+            ("WriteTransferCount", ctypes.c_uint64),
+            ("OtherTransferCount", ctypes.c_uint64),
+        ]
+
+    class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", ctypes.c_uint32),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", ctypes.c_uint32),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", ctypes.c_uint32),
+            ("SchedulingClass", ctypes.c_uint32),
+        ]
+
+    class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+            ("IoInfo", _IO_COUNTERS),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    _kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+    _kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+
+    _kernel32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+    ]
+    _kernel32.SetInformationJobObject.restype = wintypes.BOOL
+
+    _kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+
+    _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _kernel32.CloseHandle.restype = wintypes.BOOL
+
+    _kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+
+    _kernel32.QueryFullProcessImageNameW.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        wintypes.LPWSTR,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _kernel32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+
+    _kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _kernel32.TerminateProcess.restype = wintypes.BOOL
+
+    _kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    _kernel32.WaitForSingleObject.restype = wintypes.DWORD
+else:
+    _kernel32 = None
+
+
+def _create_kill_on_close_job() -> int | None:
+    """Create a Windows Job Object configured with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE."""
+    if sys.platform != "win32" or _kernel32 is None:
+        return None
+    job = _kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    info.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    ok = _kernel32.SetInformationJobObject(
+        job,
+        _JOB_OBJECT_EXTENDED_LIMIT_INFO,
+        ctypes.byref(info),
+        ctypes.sizeof(info),
+    )
+    if not ok:
+        _kernel32.CloseHandle(job)
+        return None
+    return int(job)
+
+
+def _assign_proc_to_job(job_handle: int | None, proc: subprocess.Popen) -> bool:
+    """Assign a launched Popen child process to the Windows Job Object."""
+    if sys.platform != "win32" or _kernel32 is None or not job_handle:
+        return False
+    proc_handle = getattr(proc, "_handle", None)
+    if not proc_handle:
+        return False
+    return bool(
+        _kernel32.AssignProcessToJobObject(
+            wintypes.HANDLE(job_handle),
+            wintypes.HANDLE(int(proc_handle)),
+        )
+    )
+
+
+def _close_job_handle(job_handle: int | None) -> None:
+    if sys.platform != "win32" or _kernel32 is None or not job_handle:
+        return
+    try:
+        _kernel32.CloseHandle(wintypes.HANDLE(job_handle))
+    except Exception:
+        pass
+
+
+def _get_process_image_name(pid: int) -> str | None:
+    """Return full executable path for a Windows PID, or None if unavailable."""
+    if sys.platform != "win32" or _kernel32 is None or pid <= 0:
+        return None
+    h_proc = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h_proc:
+        return None
+    try:
+        buf_size = wintypes.DWORD(1024)
+        buf = ctypes.create_unicode_buffer(buf_size.value)
+        if _kernel32.QueryFullProcessImageNameW(h_proc, 0, buf, ctypes.byref(buf_size)):
+            return buf.value
+        return None
+    finally:
+        _kernel32.CloseHandle(h_proc)
+
+
+def _terminate_pid_if_cloudflared(pid: int) -> bool:
+    """Safely terminate a stale PID ONLY if it is verified to be cloudflared.exe."""
+    if sys.platform != "win32" or _kernel32 is None or pid <= 0 or pid == os.getpid():
+        return False
+    image_path = _get_process_image_name(pid)
+    if not image_path or Path(image_path).name.lower() != "cloudflared.exe":
+        return False
+    h_proc = _kernel32.OpenProcess(_PROCESS_TERMINATE | _SYNCHRONIZE, False, pid)
+    if not h_proc:
+        return False
+    try:
+        if _kernel32.TerminateProcess(h_proc, 1):
+            _kernel32.WaitForSingleObject(h_proc, 3000)
+            return True
+        return False
+    finally:
+        _kernel32.CloseHandle(h_proc)
+
+
+def _cmdline_targets_port(cmdline: str, port: int | None) -> bool:
+    """Return True if a cloudflared command line specifically proxies loopback `port`."""
+    if not cmdline or not port or port <= 0:
+        return False
+    pattern = re.compile(
+        rf"(?:https?://)?(?:127\.0\.0\.1|localhost):{int(port)}(?:/|\s|$)",
+        re.IGNORECASE,
+    )
+    return bool(pattern.search(cmdline))
+
+
+def _list_cloudflared_processes() -> list[dict]:
+    """Enumerate running cloudflared.exe processes via PowerShell CIM (read-only, bounded timeout)."""
+    if sys.platform != "win32":
+        return []
+    ps_cmd = (
+        "$items = @(Get-CimInstance Win32_Process -Filter \"Name='cloudflared.exe'\" "
+        "-ErrorAction SilentlyContinue | Select-Object ProcessId,CommandLine); "
+        "$items | ConvertTo-Json -Compress"
+    )
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=4,
+            creationflags=creationflags,
+        )
+        raw = (res.stdout or "").strip()
+        if not raw:
+            return []
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict):
+            parsed = [parsed]
+        out: list[dict] = []
+        for item in parsed:
+            try:
+                pid = int(item.get("ProcessId") or 0)
+            except Exception:
+                continue
+            if pid <= 0:
+                continue
+            out.append({
+                "pid": pid,
+                "cmdline": str(item.get("CommandLine") or ""),
+            })
+        return out
+    except Exception:
+        return []
+
+
+def _summarize_cmdline(cmdline: str) -> str:
+    """Return a token-redacted short summary of a cloudflared command line."""
+    if not cmdline:
+        return ""
+    redacted = re.sub(r"(--token\s+)\S+", r"\1[REDACTED]", cmdline, flags=re.IGNORECASE)
+    return redacted[:180]
+
+
+def find_cloudflared() -> str | None:
+    """Locate cloudflared.exe even when winget installed it without refreshing PATH."""
+    found = shutil.which("cloudflared")
+    if found:
+        return found
+    candidates = [
+        Path(r"C:\Program Files (x86)\cloudflared\cloudflared.exe"),
+        Path(r"C:\Program Files\cloudflared\cloudflared.exe"),
+        Path(os.environ.get("LOCALAPPDATA", "")) / "cloudflared" / "cloudflared.exe",
+        Path(os.environ.get("USERPROFILE", "")) / "scoop" / "shims" / "cloudflared.exe",
+    ]
+    for path in candidates:
+        if path.is_file():
+            return str(path)
+    return None
+
+
+def get_cloudflared_version(binary_path: str | None) -> str:
+    """Return cloudflared version string (bounded timeout, empty string on failure)."""
+    if not binary_path:
+        return ""
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    try:
+        res = subprocess.run(
+            [binary_path, "--version"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=4,
+            creationflags=creationflags,
+        )
+        text = ((res.stdout or "") + " " + (res.stderr or "")).strip()
+        first = text.splitlines()[0].strip() if text else ""
+        return first[:120]
+    except Exception:
+        return ""
+
+
+def _recommended_action_for_category(category: str) -> str:
+    actions = {
+        "binary_missing": "Install cloudflared lewat: winget install Cloudflare.cloudflared lalu klik Restart Tunnel.",
+        "auth_config": "Periksa kembali Cloudflare Tunnel Token dan hostname di menu Pengaturan.",
+        "rate_limit": "Tunggu jeda rate limit selesai (jangan klik Restart berulang), atau gunakan Named Tunnel agar URL stabil.",
+        "dns": "Periksa koneksi internet, DNS lokal, atau Cloudflare WARP; Quick Tunnel juga bisa mengalami delay propagasi DNS 15-60 detik.",
+        "timeout": "Relay otomatis mencoba fallback HTTP/2 dan QUIC. Jika masih gagal, periksa firewall/VPN aktif.",
+        "network": "Periksa koneksi internet, firewall outbound TCP/UDP 7844 dan 443, serta status VPN/WARP.",
+        "origin": "Pastikan server lokal Relay berjalan dan port mendengarkan di 127.0.0.1.",
+        "edge": "Layanan edge Cloudflare sedang bermasalah sementara. Tunggu retry otomatis atau coba lagi nanti.",
+        "process": "Klik Restart Tunnel atau jalankan Diagnostik Tunnel untuk memeriksa proses sisa.",
+    }
+    return actions.get(category, "")
+
+
+def classify_tunnel_error(message: str) -> tuple[str, str]:
+    """Classify a cloudflared error/log message into (category, recommended_action)."""
+    lower = (message or "").lower()
+    if not lower:
+        return ("", "")
+    if any(k in lower for k in ("provided tunnel token is not valid", "invalid tunnel token", "unauthorized", "tunnel not found", "failed to get tunnel")):
+        return ("auth_config", _recommended_action_for_category("auth_config"))
+    if any(k in lower for k in ("cloudflared.exe tidak ditemukan", "no such file or directory", "winerror 2", "executable file not found")):
+        return ("binary_missing", _recommended_action_for_category("binary_missing"))
+    if any(k in lower for k in ("429", "too many requests", "rate limit", "ratelimit", "throttl")):
+        return ("rate_limit", _recommended_action_for_category("rate_limit"))
+    if any(k in lower for k in ("unable to reach the origin service", "origin service", "bad gateway")):
+        return ("origin", _recommended_action_for_category("origin"))
+    if any(k in lower for k in ("no such host", "dnsquery", "dns server failure", "could not resolve", "getaddrinfo failed", "nxdomain", "lookup ")):
+        return ("dns", _recommended_action_for_category("dns"))
+    if any(k in lower for k in ("context deadline exceeded", "i/o timeout", "timed out", "timeout", "belum mendapat konfirmasi koneksi")):
+        return ("timeout", _recommended_action_for_category("timeout"))
+    if any(k in lower for k in ("error 1033", "error 530", "status code 5", "status 502", "status 503", "status 530", "failed to request quick tunnel")):
+        return ("edge", _recommended_action_for_category("edge"))
+    if any(k in lower for k in (
+        "connection refused", "connection reset", "network is unreachable",
+        "forcibly closed", "broken pipe", "tls handshake", "failed to dial",
+        "dial tcp", "dial udp", "serve tunnel error", "lost connection",
+        "connection closed", "unregistered tunnel connection",
+    )):
+        return ("network", _recommended_action_for_category("network"))
+    return ("process", _recommended_action_for_category("process"))
+
+
+def _extract_hostname(url: str) -> str:
+    clean = (url or "").strip()
+    if clean.startswith("https://"):
+        clean = clean[8:]
+    elif clean.startswith("http://"):
+        clean = clean[7:]
+    return clean.split("/", 1)[0].split(":", 1)[0].strip().lower()
+
+
+def _resolve_hostname_ipv4(hostname: str) -> tuple[bool, list[str], str]:
+    """Resolve hostname via IPv4-preferred system DNS without stalling on IPv6-less hosts."""
+    host = _extract_hostname(hostname)
+    if not host:
+        return (False, [], "empty_hostname")
+    try:
+        infos = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+        ips = sorted({str(info[4][0]) for info in infos if info and info[4]})
+        if ips:
+            return (True, ips, "")
+        return (False, [], "no_ipv4_records")
+    except OSError as exc:
+        return (False, [], str(exc))
+
+
+def _query_loopback_metrics_ready(metrics_url: str) -> tuple[bool | None, int]:
+    """Query cloudflared loopback /ready endpoint strictly on 127.0.0.1."""
+    if not metrics_url or not metrics_url.startswith("http://127.0.0.1:"):
+        return (None, 0)
+    try:
+        with urllib.request.urlopen(f"{metrics_url.rstrip('/')}/ready", timeout=2.0) as resp:
+            raw = resp.read(2048).decode("utf-8", errors="replace")
+            data = json.loads(raw)
+            conns = int(data.get("readyConnections") or 0)
+            ok = resp.status == 200 and conns > 0
+            return (ok, conns)
+    except urllib.error.HTTPError as exc:
+        try:
+            body = exc.read(2048).decode("utf-8", errors="replace")
+            data = json.loads(body)
+            conns = int(data.get("readyConnections") or 0)
+        except Exception:
+            conns = 0
+        return (False, conns)
+    except Exception:
+        return (None, 0)
+
+
+def _check_port_listening(port: int | None) -> bool:
+    """Return True if 127.0.0.1:port accepts TCP connections."""
+    if not port or port <= 0:
+        return False
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    sock.settimeout(1.0)
+    try:
+        return sock.connect_ex(("127.0.0.1", int(port))) == 0
+    except Exception:
+        return False
+    finally:
+        sock.close()
+
+
+def _detect_local_network_traits() -> dict[str, object]:
+    """Inspect proxy env variable NAMES (never values), WARP local DNS, and global IPv6."""
+    proxy_vars = [name for name in PROXY_ENV_KEYS if os.environ.get(name)]
+    warp_dns = False
+    ipv6_global = False
+    if sys.platform == "win32":
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        ps_cmd = (
+            "$dns = @(Get-DnsClientServerAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue "
+            "| ForEach-Object { $_.ServerAddresses }); "
+            "$v6 = @(Get-NetIPAddress -AddressFamily IPv6 -ErrorAction SilentlyContinue "
+            "| Where-Object { $_.PrefixOrigin -ne 'WellKnown' -and $_.IPAddress -notmatch '^fe80' } "
+            "| Select-Object -ExpandProperty IPAddress); "
+            "@{ dns = $dns; v6_count = $v6.Count } | ConvertTo-Json -Compress"
+        )
+        try:
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=3,
+                creationflags=creationflags,
+            )
+            raw = (res.stdout or "").strip()
+            if raw:
+                data = json.loads(raw)
+                dns_list = data.get("dns") or []
+                if isinstance(dns_list, str):
+                    dns_list = [dns_list]
+                warp_dns = any(ip in ("127.0.2.2", "127.0.2.3") for ip in dns_list)
+                ipv6_global = int(data.get("v6_count") or 0) > 0
+        except Exception:
+            pass
+    return {
+        "proxy_env_detected": bool(proxy_vars),
+        "proxy_env_vars": proxy_vars,
+        "warp_dns_detected": warp_dns,
+        "ipv6_global_available": ipv6_global,
+    }
+
+
+def _select_fallback_profile(attempt_index: int) -> tuple[str, str]:
+    """Select (protocol, edge_ip_version) deterministically for attempt_index (0-based)."""
+    return FALLBACK_PROFILES[attempt_index % len(FALLBACK_PROFILES)]
+
+
+def _compute_backoff_seconds(attempt: int, error_category: str) -> float:
+    """Compute bounded retry delay; rate-limit errors receive a longer cooldown."""
+    safe_attempt = max(1, int(attempt))
+    if error_category == "rate_limit":
+        return min(
+            RATE_LIMIT_BACKOFF_MAX_SECONDS,
+            RATE_LIMIT_BACKOFF_BASE_SECONDS * (2 ** (safe_attempt - 1)),
+        )
+    return min(
+        BACKOFF_MAX_SECONDS,
+        BACKOFF_BASE_SECONDS * (2 ** (safe_attempt - 1)),
+    )
+
+
+class CloudflaredManager:
+    def __init__(
+        self,
+        on_state_change: Callable[[str], None] | None = None,
+        pid_file: Path | None = None,
+    ) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._job_handle: int | None = None
+        self._reader_thread: threading.Thread | None = None
+        self._retry_timer: threading.Timer | None = None
+        self._watchdog_cancel: threading.Event | None = None
+        self._dns_cancel: threading.Event | None = None
+        self._state: str = "stopped"  # stopped | connecting | connected | error
+        self._public_url: str = ""
+        self._pending_url: str = ""
+        self._error: str = ""
+        self._error_category: str = ""
+        self._protocol: str = TUNNEL_PROTOCOL
+        self._edge_ip_version: str = TUNNEL_EDGE_IP_VERSION
+        self._profile_index: int = 0
+        self._binary_path: str | None = find_cloudflared()
+        self._logs: deque[dict[str, str]] = deque(maxlen=150)
+        self._on_state_change = on_state_change
+        self._pid_file: Path = Path(pid_file) if pid_file is not None else DEFAULT_PID_FILE
+        self._stop_requested = False
+        self._generation = 0
+        self._consecutive_failures = 0
+        self._next_retry_seconds = 0
+        self._last_launch: tuple[int, str, str] | None = None
+        self._started_monotonic: float | None = None
+        self._registered: bool = False
+        self._metrics_url: str = ""
+        self._ready_connections: int = 0
+        self._dns_ready: bool = False
+        self._dns_status: str = "idle"  # idle | propagating | ready | pending | error
+        self._dns_error: str = ""
+        self._dns_checked_at: str = ""
+        self._cached_version: str = ""
+        self._timeout_triggered_gen: int = -1
+
+    def _log(self, level: str, message: str) -> None:
+        entry = {
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "level": level,
+            "message": message.strip(),
+        }
+        with self._lock:
+            self._logs.append(entry)
+
+    def _set_state(
+        self,
+        state: str,
+        error: str = "",
+        url: str | None = None,
+        error_category: str | None = None,
+    ) -> None:
+        changed = False
+        with self._lock:
+            if self._state != state:
+                self._state = state
+                changed = True
+            self._error = error
+            if error_category is not None:
+                self._error_category = error_category
+            elif not error:
+                self._error_category = ""
+            if url is not None:
+                self._public_url = url
+        if changed and self._on_state_change:
+            try:
+                self._on_state_change(state)
+            except Exception:
+                pass
+
+    def _cancel_retry_timer_locked(self) -> None:
+        if self._retry_timer is not None:
+            try:
+                self._retry_timer.cancel()
+            except Exception:
+                pass
+            self._retry_timer = None
+        self._next_retry_seconds = 0
+
+    def _cancel_events_locked(self) -> None:
+        for attr in ("_watchdog_cancel", "_dns_cancel"):
+            ev = getattr(self, attr)
+            if ev is not None:
+                ev.set()
+                setattr(self, attr, None)
+
+    def _read_pid_file(self) -> int | None:
+        if not self._pid_file.is_file():
+            return None
+        try:
+            raw = self._pid_file.read_text(encoding="utf-8").strip()
+            if not raw:
+                return None
+            if raw.startswith("{"):
+                data = json.loads(raw)
+                return int(data.get("pid", 0)) or None
+            return int(raw) or None
+        except Exception:
+            return None
+
+    def _write_pid_file(self, pid: int) -> None:
+        try:
+            self._pid_file.parent.mkdir(parents=True, exist_ok=True)
+            payload = {
+                "pid": pid,
+                "exe": "cloudflared.exe",
+                "started_at": datetime.now().isoformat(timespec="seconds"),
+            }
+            self._pid_file.write_text(json.dumps(payload), encoding="utf-8")
+        except Exception:
+            pass
+
+    def _remove_pid_file(self, expected_pid: int | None = None) -> None:
+        if not self._pid_file.is_file():
+            return
+        try:
+            if expected_pid is not None:
+                stored = self._read_pid_file()
+                if stored is not None and stored != expected_pid:
+                    return
+            self._pid_file.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    def _cleanup_stale_pid_file(self, port: int | None = None) -> None:
+        with self._lock:
+            active_pid = self._proc.pid if self._proc is not None else None
+        stale_pid = self._read_pid_file()
+        if stale_pid is None:
+            self._remove_pid_file()
+        elif active_pid is None or stale_pid != active_pid:
+            if _terminate_pid_if_cloudflared(stale_pid):
+                self._log("info", f"Membersihkan proses cloudflared sisa (PID {stale_pid}).")
+            self._remove_pid_file(expected_pid=stale_pid)
+
+        # Also clean orphan cloudflared.exe processes specifically targeting our loopback port
+        # (never terminate unrelated user tunnels).
+        if port:
+            for proc_info in _list_cloudflared_processes():
+                pid = proc_info["pid"]
+                if pid == active_pid or pid == os.getpid():
+                    continue
+                if _cmdline_targets_port(proc_info["cmdline"], port):
+                    if _terminate_pid_if_cloudflared(pid):
+                        self._log("info", f"Membersihkan orphan cloudflared pada port {port} (PID {pid}).")
+
+    def _pop_job_if_current(self, proc: subprocess.Popen, generation: int) -> int | None:
+        """Atomically take ownership of self._job_handle so CloseHandle is never called twice."""
+        with self._lock:
+            if self._generation == generation and self._proc is proc:
+                job = self._job_handle
+                self._job_handle = None
+                return job
+        return None
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            pid = self._proc.pid if self._proc is not None else None
+            uptime = 0
+            if self._started_monotonic is not None and self._state in ("connecting", "connected"):
+                uptime = max(0, int(time.monotonic() - self._started_monotonic))
+            recommended = _recommended_action_for_category(self._error_category)
+            if not recommended and self._state == "connected" and not self._dns_ready and self._dns_status == "pending":
+                recommended = _recommended_action_for_category("dns")
+            return {
+                "state": self._state,
+                "public_url": self._public_url,
+                "pending_url": self._pending_url,
+                "error": self._error,
+                "error_category": self._error_category,
+                "protocol": self._protocol,
+                "edge_ip_version": self._edge_ip_version,
+                "binary_path": self._binary_path or "",
+                "binary_found": bool(self._binary_path),
+                "dns_ready": self._dns_ready,
+                "dns_status": self._dns_status,
+                "dns_error": self._dns_error,
+                "dns_checked_at": self._dns_checked_at,
+                "retry_count": self._consecutive_failures,
+                "max_retries": MAX_AUTO_RETRIES,
+                "next_retry_seconds": self._next_retry_seconds,
+                "metrics_url": self._metrics_url,
+                "ready_connections": self._ready_connections,
+                "diagnostics": {
+                    "pid": pid,
+                    "uptime_seconds": uptime,
+                    "registered": self._registered,
+                    "dns_ready": self._dns_ready,
+                    "dns_status": self._dns_status,
+                    "error_category": self._error_category,
+                    "last_protocol": self._protocol,
+                    "edge_ip_version": self._edge_ip_version,
+                    "fallback_active": self._profile_index > 0,
+                    "recommended_action": recommended,
+                },
+                "logs": list(self._logs),
+            }
+
+    def diagnose(self, port: int | None = None) -> dict:
+        """Run factual local tunnel diagnostics (read-only, bounded timeouts, no secret leakage)."""
+        binary = find_cloudflared()
+        with self._lock:
+            self._binary_path = binary
+            if binary and not self._cached_version:
+                self._cached_version = get_cloudflared_version(binary)
+            version = self._cached_version if binary else ""
+            state = self._state
+            protocol = self._protocol
+            edge_ip_version = self._edge_ip_version
+            public_url = self._public_url
+            pending_url = self._pending_url
+            active_pid = self._proc.pid if self._proc is not None else None
+            metrics_url = self._metrics_url
+            last_error_category = self._error_category
+            last_error = self._error
+            dns_ready = self._dns_ready
+            dns_status = self._dns_status
+            if port is None and self._last_launch is not None:
+                port = self._last_launch[0]
+
+        pid_file_pid = self._read_pid_file()
+        procs = _list_cloudflared_processes()
+        running_pids: list[dict] = []
+        zombie_pids: list[int] = []
+
+        live_pid_set = {p["pid"] for p in procs}
+        if pid_file_pid is not None and pid_file_pid != active_pid and pid_file_pid in live_pid_set:
+            zombie_pids.append(pid_file_pid)
+
+        for p in procs:
+            pid = p["pid"]
+            is_managed = active_pid is not None and pid == active_pid
+            targets_port = _cmdline_targets_port(p["cmdline"], port)
+            if not is_managed and targets_port and pid not in zombie_pids:
+                zombie_pids.append(pid)
+            running_pids.append({
+                "pid": pid,
+                "is_managed": is_managed,
+                "targets_port": targets_port,
+                "cmd_summary": _summarize_cmdline(p["cmdline"]),
+            })
+
+        target_hosts = list(DIAG_DNS_HOSTS)
+        active_url = public_url or pending_url
+        active_host = _extract_hostname(active_url)
+        if active_host and active_host not in target_hosts:
+            target_hosts.append(active_host)
+
+        dns_checks: dict[str, dict] = {}
+        for host in target_hosts:
+            ok, ips, err = _resolve_hostname_ipv4(host)
+            dns_checks[host] = {"ok": ok, "ipv4": ips, "error": err}
+
+        if active_host:
+            dns_ready = bool(dns_checks[active_host]["ok"])
+            dns_status = "ready" if dns_ready else "pending"
+
+        port_listening = _check_port_listening(port)
+        metrics_ready, ready_conns = _query_loopback_metrics_ready(metrics_url)
+        net_traits = _detect_local_network_traits()
+
+        if not binary:
+            rec = _recommended_action_for_category("binary_missing")
+        elif last_error_category:
+            rec = _recommended_action_for_category(last_error_category)
+        elif zombie_pids:
+            rec = f"Terdeteksi proses cloudflared sisa (PID {zombie_pids}). Klik Restart Tunnel untuk membersihkan."
+        elif port and not port_listening:
+            rec = f"Server lokal di 127.0.0.1:{port} belum mendengarkan. Pastikan Relay aktif."
+        elif not dns_checks["api.trycloudflare.com"]["ok"]:
+            rec = "DNS api.trycloudflare.com gagal. Periksa koneksi internet, DNS lokal, atau Cloudflare WARP."
+        elif active_host and not dns_ready:
+            rec = (
+                "Tunnel terdaftar, tetapi hostname trycloudflare.com belum teresolusi di DNS lokal. "
+                "Tunggu propagasi 15-60 detik sebelum Restart (menghindari rate limit 429)."
+            )
+        elif net_traits["warp_dns_detected"] and not net_traits["ipv6_global_available"] and state != "connected":
+            rec = "WARP DoH lokal terdeteksi tanpa IPv6 global. Relay akan mencoba fallback HTTP/2 IPv4 dan QUIC otomatis."
+        elif state == "connected" and dns_ready:
+            rec = "Tunnel sehat dan DNS publik teresolusi."
+        else:
+            rec = "Klik Restart Tunnel untuk memulai koneksi baru."
+
+        ok = bool(
+            binary
+            and dns_checks["api.trycloudflare.com"]["ok"]
+            and (not port or port_listening)
+            and (state != "error")
+        )
+
+        return {
+            "ok": ok,
+            "checked_at": datetime.now().isoformat(timespec="seconds"),
+            "state": state,
+            "binary_found": bool(binary),
+            "binary_path": binary or "",
+            "version": version,
+            "protocol": protocol,
+            "edge_ip_version": edge_ip_version,
+            "public_url": public_url,
+            "pending_url": pending_url,
+            "dns_ready": dns_ready,
+            "dns_status": dns_status,
+            "pid_file_path": str(self._pid_file),
+            "pid_file_pid": pid_file_pid,
+            "active_pid": active_pid,
+            "zombie_pids": zombie_pids,
+            "running_pids": running_pids,
+            "port": port,
+            "port_listening": port_listening,
+            "metrics_ready": metrics_ready,
+            "ready_connections": ready_conns,
+            "dns_checks": dns_checks,
+            "proxy_env_detected": bool(net_traits["proxy_env_detected"]),
+            "proxy_env_vars": list(net_traits["proxy_env_vars"]),
+            "warp_dns_detected": bool(net_traits["warp_dns_detected"]),
+            "ipv6_global_available": bool(net_traits["ipv6_global_available"]),
+            "last_error_category": last_error_category,
+            "last_error": last_error,
+            "recommended_action": rec,
+        }
+
+    def start(
+        self,
+        port: int,
+        named_tunnel_token: str = "",
+        named_tunnel_hostname: str = "",
+    ) -> None:
+        self.stop()
+        with self._lock:
+            self._consecutive_failures = 0
+            self._profile_index = 0
+            self._next_retry_seconds = 0
+            self._last_launch = (port, named_tunnel_token, named_tunnel_hostname)
+        self._start_process(port, named_tunnel_token, named_tunnel_hostname)
+
+    def _start_process(
+        self,
+        port: int,
+        named_tunnel_token: str = "",
+        named_tunnel_hostname: str = "",
+    ) -> None:
+        self._cleanup_stale_pid_file(port=port)
+
+        binary = find_cloudflared()
+        with self._lock:
+            self._binary_path = binary
+            self._stop_requested = False
+            self._cancel_retry_timer_locked()
+            self._cancel_events_locked()
+            self._generation += 1
+            generation = self._generation
+            protocol, edge_ip_version = _select_fallback_profile(self._profile_index)
+            self._protocol = protocol
+            self._edge_ip_version = edge_ip_version
+            self._pending_url = ""
+            self._registered = False
+            self._metrics_url = ""
+            self._ready_connections = 0
+            self._dns_ready = False
+            self._dns_status = "idle"
+            self._dns_error = ""
+            self._dns_checked_at = ""
+            self._started_monotonic = time.monotonic()
+            self._timeout_triggered_gen = -1
+            watchdog_cancel = threading.Event()
+            dns_cancel = threading.Event()
+            self._watchdog_cancel = watchdog_cancel
+            self._dns_cancel = dns_cancel
+
+        if not binary:
+            msg = "cloudflared.exe tidak ditemukan. Install lewat winget install Cloudflare.cloudflared lalu klik Restart Tunnel."
+            self._log("error", msg)
+            self._set_state("error", error=msg, url="", error_category="binary_missing")
+            return
+
+        token = named_tunnel_token.strip()
+        hostname = named_tunnel_hostname.strip().rstrip("/")
+        # Standard cloudflared flags with loopback-only metrics; protocol/edge-ip-version
+        # rotate safely across FALLBACK_PROFILES on retry.
+        base_flags = [
+            binary,
+            "tunnel",
+            "--no-autoupdate",
+            "--no-prechecks",
+            "--protocol",
+            protocol,
+            "--edge-ip-version",
+            edge_ip_version,
+            "--metrics",
+            TUNNEL_METRICS_ADDR,
+        ]
+        proto_label = f"{protocol.upper()} IPv{edge_ip_version}" if edge_ip_version != "auto" else f"{protocol.upper()} auto"
+        if token and hostname:
+            if not hostname.startswith("https://"):
+                hostname = f"https://{hostname}"
+            cmd = [*base_flags, "run", "--token", token]
+            mode_label = f"Named Tunnel ({hostname}, {proto_label})"
+        else:
+            cmd = [*base_flags, "--url", f"http://127.0.0.1:{port}"]
+            mode_label = f"Quick Tunnel -> http://127.0.0.1:{port} ({proto_label})"
+
+        self._set_state("connecting", error="", url="", error_category="")
+        self._log("info", f"Memulai Cloudflare {mode_label}")
+
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        job_handle = _create_kill_on_close_job()
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            _close_job_handle(job_handle)
+            msg = f"Gagal menjalankan cloudflared: {exc}"
+            self._log("error", msg)
+            self._set_state("error", error=msg, url="", error_category="binary_missing")
+            return
+
+        if job_handle and not _assign_proc_to_job(job_handle, proc):
+            _close_job_handle(job_handle)
+            job_handle = None
+
+        self._write_pid_file(proc.pid)
+
+        with self._lock:
+            if self._stop_requested or self._generation != generation:
+                should_abort = True
+            else:
+                self._proc = proc
+                self._job_handle = job_handle
+                should_abort = False
+
+        if should_abort:
+            self._terminate_proc_and_job(proc, job_handle)
+            return
+
+        self._reader_thread = threading.Thread(
+            target=self._read_output,
+            args=(proc, hostname if (token and hostname) else "", generation, watchdog_cancel, dns_cancel),
+            daemon=True,
+        )
+        self._reader_thread.start()
+
+        # Cancellable watchdog: never stay silently stuck in 'connecting' forever.
+        def _connect_watchdog() -> None:
+            woken = watchdog_cancel.wait(CONNECT_TIMEOUT_SECONDS)
+            if woken:
+                return
+            with self._lock:
+                still_stuck = (
+                    self._generation == generation
+                    and self._proc is proc
+                    and self._state == "connecting"
+                    and not self._registered
+                    and not self._stop_requested
+                )
+                if still_stuck:
+                    self._timeout_triggered_gen = generation
+                    self._error_category = "timeout"
+            if still_stuck:
+                msg = (
+                    f"Tunnel belum mendapat konfirmasi koneksi dalam {int(CONNECT_TIMEOUT_SECONDS)} detik "
+                    f"({proto_label}). Mencoba fallback otomatis..."
+                )
+                self._log("error", msg)
+                # Pop job handle atomically so _read_output cannot double-close it.
+                job_to_close = self._pop_job_if_current(proc, generation)
+                self._terminate_proc_and_job(proc, job_to_close)
+
+        threading.Thread(target=_connect_watchdog, daemon=True).start()
+
+    def _terminate_proc_and_job(self, proc: subprocess.Popen | None, job_handle: int | None) -> None:
+        pid = proc.pid if proc is not None else None
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=4)
+            except Exception:
+                try:
+                    proc.kill()
+                    proc.wait(timeout=2)
+                except Exception:
+                    pass
+        _close_job_handle(job_handle)
+        if pid is not None:
+            self._remove_pid_file(expected_pid=pid)
+
+    def _verify_dns_and_mark_connected(
+        self,
+        target_url: str,
+        generation: int,
+        dns_cancel: threading.Event,
+    ) -> None:
+        """Verify DNS propagation before/during connected reporting without churning Quick Tunnel URLs."""
+        host = _extract_hostname(target_url)
+        with self._lock:
+            if self._stop_requested or self._generation != generation:
+                return
+            self._pending_url = target_url
+            self._dns_status = "propagating"
+            self._dns_ready = False
+            self._dns_error = ""
+
+        # Short initial delay prevents hitting authoritative NXDOMAIN negative cache too early.
+        if dns_cancel.wait(DNS_INITIAL_DELAY_SECONDS):
+            return
+
+        resolved = False
+        last_err = ""
+        for idx, wait_next in enumerate((*DNS_VERIFY_DELAYS, 0.0)):
+            if dns_cancel.is_set():
+                return
+            ok, ips, err = _resolve_hostname_ipv4(host)
+            checked_at = datetime.now().isoformat(timespec="seconds")
+            with self._lock:
+                if self._stop_requested or self._generation != generation:
+                    return
+                self._dns_checked_at = checked_at
+                if ok:
+                    self._dns_ready = True
+                    self._dns_status = "ready"
+                    self._dns_error = ""
+                    self._pending_url = ""
+                    resolved = True
+                else:
+                    last_err = err
+                    self._dns_error = err
+            if resolved:
+                self._log("info", f"DNS terverifikasi untuk {host} ({ips[0]}).")
+                self._set_state("connected", error="", url=target_url, error_category="")
+                return
+            if wait_next > 0 and dns_cancel.wait(wait_next):
+                return
+
+        # Still unresolved after grace window: do NOT kill the registered tunnel (avoids 429 churn).
+        # Report connected with dns_ready=False so UI/probes show honest propagation status.
+        with self._lock:
+            if self._stop_requested or self._generation != generation:
+                return
+            self._dns_ready = False
+            self._dns_status = "pending"
+            self._dns_error = last_err or "DNS belum teresolusi"
+            metrics_url = self._metrics_url
+        _, conns = _query_loopback_metrics_ready(metrics_url)
+        if conns:
+            with self._lock:
+                self._ready_connections = conns
+        warn_msg = (
+            f"Tunnel terdaftar, tetapi DNS {host} belum propagasi di resolver lokal ({last_err}). "
+            "Relay akan mengecek ulang di latar belakang."
+        )
+        self._log("info", warn_msg)
+        self._set_state("connected", error="", url=target_url, error_category="")
+
+        # Low-frequency background re-checks until DNS propagates.
+        for delay in DNS_BG_RECHECK_INTERVALS:
+            if dns_cancel.wait(delay):
+                return
+            ok, ips, err = _resolve_hostname_ipv4(host)
+            checked_at = datetime.now().isoformat(timespec="seconds")
+            with self._lock:
+                if self._stop_requested or self._generation != generation:
+                    return
+                self._dns_checked_at = checked_at
+                if ok:
+                    self._dns_ready = True
+                    self._dns_status = "ready"
+                    self._dns_error = ""
+                    self._pending_url = ""
+                    self._log("info", f"DNS akhirnya teresolusi untuk {host} ({ips[0]}).")
+                    return
+                self._dns_error = err
+
+    def _schedule_retry(
+        self,
+        generation: int,
+        exit_code: int | None,
+        error_category: str,
+        error_detail: str = "",
+    ) -> None:
+        with self._lock:
+            if self._stop_requested or self._generation != generation or self._last_launch is None:
+                return
+            self._consecutive_failures += 1
+            attempt = self._consecutive_failures
+            launch_args = self._last_launch
+            category = error_category or "process"
+            # Rotate transport/edge-ip-version on transport-related failures.
+            if category in ("timeout", "network", "edge", "process"):
+                self._profile_index = (self._profile_index + 1) % len(FALLBACK_PROFILES)
+            next_proto, next_v = _select_fallback_profile(self._profile_index)
+
+        if attempt > MAX_AUTO_RETRIES:
+            hint = _recommended_action_for_category(category)
+            msg = (
+                f"Cloudflare Tunnel berhenti [{category}] (exit code {exit_code}) "
+                f"setelah {MAX_AUTO_RETRIES} percobaan ulang. {hint}"
+            ).strip()
+            self._log("error", msg)
+            with self._lock:
+                self._next_retry_seconds = 0
+            self._set_state("error", error=msg, url="", error_category=category)
+            return
+
+        delay = _compute_backoff_seconds(attempt, category)
+        delay_int = int(round(delay))
+        proto_hint = f"{next_proto.upper()}/IPv{next_v}" if next_v != "auto" else f"{next_proto.upper()}/auto"
+        detail_suffix = f" ({error_detail})" if error_detail else ""
+        msg = (
+            f"Cloudflare Tunnel terputus [{category}]{detail_suffix} (exit code {exit_code}). "
+            f"Retry otomatis ke {proto_hint} dalam {delay_int} detik ({attempt}/{MAX_AUTO_RETRIES})..."
+        )
+        self._log("error", msg)
+        with self._lock:
+            self._next_retry_seconds = delay_int
+        self._set_state("error", error=msg, url="", error_category=category)
+
+        def _do_retry() -> None:
+            with self._lock:
+                if self._stop_requested or self._generation != generation:
+                    return
+                self._retry_timer = None
+                self._next_retry_seconds = 0
+            port, token, hostname = launch_args
+            self._start_process(port, token, hostname)
+
+        timer = threading.Timer(delay, _do_retry)
+        timer.daemon = True
+        with self._lock:
+            if self._stop_requested or self._generation != generation:
+                return
+            self._cancel_retry_timer_locked()
+            self._next_retry_seconds = delay_int
+            self._retry_timer = timer
+        timer.start()
+
+    def _read_output(
+        self,
+        proc: subprocess.Popen,
+        fixed_hostname: str,
+        generation: int,
+        watchdog_cancel: threading.Event,
+        dns_cancel: threading.Event,
+    ) -> None:
+        assert proc.stdout is not None
+        registered_seen = False
+        dns_started = False
+        pending_url = ""
+        connected_at: float | None = None
+        fatal_config_error = ""
+        last_err_category = ""
+        last_err_snippet = ""
+
+        def _begin_dns_verify(url: str) -> None:
+            nonlocal dns_started, connected_at
+            if dns_started:
+                return
+            dns_started = True
+            connected_at = time.monotonic()
+            watchdog_cancel.set()
+            threading.Thread(
+                target=self._verify_dns_and_mark_connected,
+                args=(url, generation, dns_cancel),
+                daemon=True,
+            ).start()
+
+        try:
+            for raw_line in proc.stdout:
+                line = raw_line.strip()
+                if not line:
+                    continue
+                if set(line) <= set("+|- "):
+                    continue
+                lower = line.lower()
+                is_err = " err " in lower or "error" in lower or "failed" in lower
+                self._log("error" if is_err else "info", line)
+
+                if "metrics server" in lower:
+                    mm = METRICS_ADDR_RE.search(line)
+                    if mm:
+                        metrics_url = f"http://127.0.0.1:{mm.group(1)}"
+                        with self._lock:
+                            if self._generation == generation and self._proc is proc:
+                                self._metrics_url = metrics_url
+
+                if is_err:
+                    cat, _ = classify_tunnel_error(line)
+                    if cat == "auth_config":
+                        fatal_config_error = "Cloudflare Tunnel Token tidak valid. Periksa kembali di menu Pengaturan."
+                    if cat:
+                        # Preserve high-signal categories (auth_config/rate_limit beat all others;
+                        # dns/timeout/edge/origin/network beat generic process).
+                        if cat in ("auth_config", "rate_limit") or not last_err_category or (
+                            last_err_category == "process" and cat != "process"
+                        ):
+                            last_err_category = cat
+                            last_err_snippet = line[:140]
+
+                if not fixed_hostname and not pending_url:
+                    match = TRYCLOUDFLARE_RE.search(line)
+                    if match:
+                        pending_url = match.group(0).rstrip("/")
+                        with self._lock:
+                            if self._generation == generation and self._proc is proc:
+                                self._pending_url = pending_url
+                        if registered_seen:
+                            _begin_dns_verify(pending_url)
+
+                if "registered tunnel connection" in lower:
+                    registered_seen = True
+                    with self._lock:
+                        if self._generation == generation and self._proc is proc:
+                            self._registered = True
+                            self._ready_connections = max(1, self._ready_connections + 1)
+                            if self._error_category in ("network", "timeout", "dns"):
+                                self._error_category = ""
+                    target_url = fixed_hostname or pending_url
+                    if target_url:
+                        _begin_dns_verify(target_url)
+
+                elif registered_seen and any(
+                    k in lower for k in ("unregistered tunnel connection", "lost connection", "serve tunnel error")
+                ):
+                    with self._lock:
+                        metrics_url = self._metrics_url
+                    _, conns = _query_loopback_metrics_ready(metrics_url)
+                    with self._lock:
+                        if self._generation == generation and self._proc is proc:
+                            self._ready_connections = conns
+                            if conns == 0:
+                                self._error_category = "network"
+        finally:
+            watchdog_cancel.set()
+            dns_cancel.set()
+            try:
+                if proc.poll() is None:
+                    proc.wait(timeout=2)
+            except Exception:
+                pass
+            code = proc.poll()
+
+            job_to_close: int | None = None
+            timeout_triggered = False
+            with self._lock:
+                was_stopped = self._stop_requested
+                is_current = self._generation == generation and self._proc is proc
+                if is_current:
+                    self._proc = None
+                    job_to_close = self._job_handle
+                    self._job_handle = None
+                    self._ready_connections = 0
+                    self._registered = False
+                    timeout_triggered = self._timeout_triggered_gen == generation
+                    if (
+                        registered_seen
+                        and connected_at is not None
+                        and (time.monotonic() - connected_at) >= HEALTHY_UPTIME_RESET_SECONDS
+                    ):
+                        self._consecutive_failures = 0
+
+            _close_job_handle(job_to_close)
+            self._remove_pid_file(expected_pid=proc.pid)
+
+            if is_current and not was_stopped:
+                if fatal_config_error:
+                    self._log("error", fatal_config_error)
+                    self._set_state("error", error=fatal_config_error, url="", error_category="auth_config")
+                else:
+                    cat = "timeout" if timeout_triggered else (last_err_category or "process")
+                    detail = "connect timeout" if timeout_triggered else ""
+                    if not detail and last_err_snippet:
+                        detail = last_err_snippet[:90]
+                    self._schedule_retry(generation, code, cat, detail)
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stop_requested = True
+            self._generation += 1
+            self._cancel_retry_timer_locked()
+            self._cancel_events_locked()
+            proc = self._proc
+            job_handle = self._job_handle
+            self._proc = None
+            self._job_handle = None
+            self._pending_url = ""
+            self._registered = False
+            self._metrics_url = ""
+            self._ready_connections = 0
+            self._dns_ready = False
+            self._dns_status = "idle"
+            self._dns_error = ""
+            self._dns_checked_at = ""
+            self._started_monotonic = None
+
+        if proc is not None or job_handle is not None:
+            self._terminate_proc_and_job(proc, job_handle)
+            if proc is not None:
+                self._log("info", "Cloudflare Tunnel dihentikan.")
+        self._set_state("stopped", error="", url="", error_category="")
