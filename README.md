@@ -28,13 +28,14 @@ RelaySwitcher solves all three with a single zero-CLI Windows installer and an h
 - **Benchmark-Backed Free Model Ranking**: Discovers live models from the local `opencode` CLI, restricts failover to genuinely free-tier models when `opencode_free_only` is enabled, prioritizes **published reasoning and coding benchmark scores** over raw context-window size, and transparently flags unverified or stealth models.
 - **Honest Quota Visibility**: Tracks live Antigravity CLI model buckets side by side with a two-window Gemini Web/Desktop usage tracker (`Penggunaan saat ini` and `Batas mingguan` percentage-used windows with reset countdowns). Consumer quotas are never faked as live and browser cookies are never scraped.
 - **Structured Kanban with 32 Roles & 270 Skills**: Built-in project/board directory, role registry, and local skill clustering route each task to the right specialist persona automatically.
-- **Zero-CLI Bundled Windows Installer**: Ships with unmodified official Cloudflare `cloudflared.exe` (Apache-2.0) pre-bundled at `bin/cloudflared.exe`, plus a 1-click dependency manager for optional OpenCode MCP setup and an in-app GitHub Releases update checker.
+- **Multi-Provider Zero-Config HTTPS Tunnels (Auto-Failover)**: Supports automatic failover across **Cloudflare Quick Tunnel**, **Pinggy (SSH Port 443)**, and **localhost.run (SSH)** using Windows built-in OpenSSH (zero accounts, zero extra installs) plus optional permanent **Cloudflare Named Tunnels**, with automatic end-to-end `POST /mcp` health verification on connect.
+- **Zero-CLI Bundled Windows Installer**: Ships with unmodified official Cloudflare `cloudflared.exe` (Apache-2.0) pre-bundled at `bin/cloudflared.exe`, plus a 1-click dependency manager for optional OpenCode MCP setup and an automatic GitHub Releases update checker.
 
 ## How It Works
 
 ```mermaid
 flowchart LR
-    G["Gemini (Web / Desktop / Mobile)"] -- "HTTPS + Bearer Token" --> CF["Cloudflare Quick Tunnel (bundled cloudflared.exe)"]
+    G["Gemini (Web / Desktop / Mobile)"] -- "HTTPS + Bearer Token" --> CF["Auto-Failover HTTPS Tunnel (Cloudflare / Pinggy / localhost.run)"]
     CF -- "http://127.0.0.1:8765/mcp" --> HUB["RelaySwitcher Hub (Starlette + MCP + SQLite WAL)"]
     AGY["Antigravity Desktop (AGY CLI + IDE)"] <-- "Local MCP / Bridge" --> HUB
     OC["OpenCode CLI (Free-Tier Sub-Agents)"] <-- "Managed Subprocess + MCP" --> HUB
@@ -44,11 +45,11 @@ flowchart LR
 ## Quick Start in 60 Seconds
 
 ### 1. Install on Windows (No Terminal Needed)
-Download `RelaySwitcher-Setup-1.0.0-win64.exe` (or `RelaySwitcher-1.0.0-win64-portable.zip`) from [GitHub Releases](https://github.com/aldyardnsyh/RelaySwitcher/releases). The installer runs per-user under `%LOCALAPPDATA%\RelaySwitcher` with no admin UAC prompt, bundles `bin\cloudflared.exe`, creates Desktop and Start Menu shortcuts, and preserves your local data across upgrades.
+Download the latest `RelaySwitcher-Setup-<version>-win64.exe` (or `RelaySwitcher-<version>-win64-portable.zip`) from [GitHub Releases](https://github.com/aldyardnsyh/RelaySwitcher/releases). The installer runs per-user under `%LOCALAPPDATA%\RelaySwitcher` with no admin UAC prompt, bundles `bin\cloudflared.exe`, creates Desktop and Start Menu shortcuts, and preserves your local data across upgrades.
 
 Verify integrity optionally:
 ```powershell
-Get-FileHash .\RelaySwitcher-Setup-1.0.0-win64.exe -Algorithm SHA256
+Get-FileHash .\RelaySwitcher-Setup-1.3.0-win64.exe -Algorithm SHA256
 ```
 
 ### 2. Connect Your AI Executors

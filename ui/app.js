@@ -2765,6 +2765,8 @@ function formatProtocol(raw) {
   if (!val) return "HTTP/2";
   if (val === "http2") return "HTTP/2";
   if (val === "quic") return "QUIC";
+  if (val === "ssh-443") return "SSH 443";
+  if (val === "ssh-22") return "SSH 22";
   return val.toUpperCase();
 }
 
@@ -2959,7 +2961,20 @@ function renderState(data) {
   const tunnelVal = $("#metric-tunnel-value");
   const protoChip = $("#metric-protocol-chip");
   const tunnelSub = $("#metric-tunnel-sub");
-  const modeLabel = data.tunnel.named_mode ? "Named Tunnel" : "Quick Tunnel";
+  const baseProviderLabel =
+    data.tunnel.provider_label || (data.tunnel.named_mode ? "Named Tunnel" : "Cloudflare Quick");
+  const modeLabel = data.tunnel.failover_active ? `${baseProviderLabel} · Failover` : baseProviderLabel;
+
+  const provSelect = $("#select-tunnel-provider");
+  if (provSelect) {
+    if (document.activeElement !== provSelect) {
+      provSelect.value = data.tunnel.provider || "auto";
+    }
+    provSelect.disabled = Boolean(data.tunnel.named_mode);
+    provSelect.title = data.tunnel.named_mode
+      ? "Named Tunnel aktif. Kosongkan di Pengaturan untuk memilih penyedia otomatis."
+      : "Pilih penyedia tunnel HTTPS (Otomatis beralih ke Pinggy jika Cloudflare NXDOMAIN)";
+  }
 
   if (tState === "connected") {
     tunnelVal.textContent = "Aktif";
@@ -5732,6 +5747,25 @@ function bindEvents() {
   };
   $("#btn-restart-tunnel").addEventListener("click", doRestart);
   $("#btn-error-retry").addEventListener("click", doRestart);
+
+  $("#select-tunnel-provider")?.addEventListener("change", async (ev) => {
+    const sel = ev.currentTarget;
+    const provider = sel.value || "auto";
+    sel.disabled = true;
+    try {
+      const res = await apiFetch("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ tunnel_provider: provider }),
+      });
+      if (res.state) renderState(res.state);
+      showToast(`Penyedia tunnel diubah ke ${sel.options[sel.selectedIndex]?.text || provider}.`);
+    } catch (err) {
+      showToast(err.message);
+      refreshState();
+    } finally {
+      sel.disabled = Boolean(state.data?.tunnel?.named_mode);
+    }
+  });
 
   $("#form-executor-settings")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();

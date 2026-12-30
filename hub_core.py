@@ -31,9 +31,11 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from agy_capabilities import AgyCapabilityService
 from cloudflared_manager import (
+    VALID_TUNNEL_PROVIDERS,
     CloudflaredManager,
     _check_authoritative_doh,
     compute_effective_tunnel_state,
+    provider_display_label,
 )
 from dependency_manager import DependencyManager
 from gemini_quota import GeminiQuotaTracker
@@ -78,7 +80,7 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.3.0"
 APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
 APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
@@ -121,6 +123,7 @@ def load_config() -> dict:
         "theme": "light",
         "named_tunnel_token": "",
         "named_tunnel_hostname": "",
+        "tunnel_provider": "auto",
         "default_executor": "auto",
         "agy_quota_pct": 100,
         "agy_quota_threshold": 10,
@@ -2635,6 +2638,9 @@ def relay_status(refresh: bool = False) -> dict:
                     str(t_snap.get("dns_status", "idle")),
                 ),
             ),
+            "provider": t_snap.get("provider", "auto"),
+            "active_provider": t_snap.get("active_provider", "cloudflare"),
+            "failover_active": bool(t_snap.get("failover_active", False)),
             "dns_ready": bool(t_snap.get("dns_ready", False)),
             "dns_status": t_snap.get("dns_status", "idle"),
             "error_category": t_snap.get("error_category", ""),
@@ -2940,6 +2946,7 @@ class HubRuntime:
             port=self.port,
             named_tunnel_token=str(self.config.get("named_tunnel_token", "")),
             named_tunnel_hostname=str(self.config.get("named_tunnel_hostname", "")),
+            provider=str(self.config.get("tunnel_provider", "auto")),
         )
 
     def get_deps_status(self, force_refresh: bool = False) -> dict:
@@ -3002,6 +3009,14 @@ class HubRuntime:
                         str(tunnel_snap.get("dns_status", "idle")),
                     ),
                 ),
+                "provider": str(self.config.get("tunnel_provider", "auto")),
+                "active_provider": tunnel_snap.get("active_provider", "cloudflare"),
+                "provider_label": tunnel_snap.get(
+                    "provider_label",
+                    provider_display_label(str(tunnel_snap.get("active_provider", "cloudflare"))),
+                ),
+                "failover_active": bool(tunnel_snap.get("failover_active", False)),
+                "ssh_available": bool(tunnel_snap.get("ssh_available", False)),
                 "public_url": tunnel_snap["public_url"],
                 "pending_url": tunnel_snap.get("pending_url", ""),
                 "error": tunnel_snap["error"],
@@ -4366,6 +4381,19 @@ def build_app(runtime: HubRuntime) -> object:
                 if val_int < lo or val_int > hi:
                     return JSONResponse(_error_body("unprocessable_entity", f"{key} harus dalam rentang {lo}..{hi}."), status_code=422)
                 runtime.config[key] = val_int
+        if "tunnel_provider" in body:
+            raw_prov = str(body["tunnel_provider"] or "").strip().lower()
+            if raw_prov not in VALID_TUNNEL_PROVIDERS:
+                return JSONResponse(
+                    _error_body(
+                        "unprocessable_entity",
+                        f"tunnel_provider harus salah satu dari: {', '.join(VALID_TUNNEL_PROVIDERS)}.",
+                    ),
+                    status_code=422,
+                )
+            if raw_prov != str(runtime.config.get("tunnel_provider", "auto")):
+                runtime.config["tunnel_provider"] = raw_prov
+                changed_tunnel = True
         if "named_tunnel_hostname" in body:
             val = str(body["named_tunnel_hostname"]).strip()
             if val != runtime.config.get("named_tunnel_hostname", ""):
@@ -4574,12 +4602,50 @@ def build_app(runtime: HubRuntime) -> object:
             except Exception:
                 pass
 
+    async def _auto_verify_tunnel_probe() -> None:
+        """Automatically verify remote POST /mcp once whenever a fresh tunnel URL becomes DNS-ready."""
+        if os.environ.get("RELAY_DISABLE_AUTO_UPDATE") == "1" or os.environ.get("RELAY_DISABLE_AUTO_PROBE") == "1":
+            return
+        last_probed_url = ""
+        while True:
+            try:
+                await asyncio.sleep(2.0)
+                t_snap = runtime.tunnel.snapshot()
+                eff = str(t_snap.get("effective_state") or "")
+                pub = str(t_snap.get("public_url") or "").strip()
+                if not pub:
+                    last_probed_url = ""
+                    continue
+                if eff == "connected" and pub != last_probed_url:
+                    last_probed_url = pub
+                    await asyncio.sleep(0.6)
+                    urls = runtime.get_gemini_urls()
+                    if not urls.get("with_token"):
+                        continue
+                    local_res = await _probe_mcp_endpoint(runtime.local_mcp_url)
+                    remote_res = await _probe_mcp_endpoint(
+                        urls["with_token"],
+                        tunnel_dns_status=str(t_snap.get("dns_status", "")),
+                    )
+                    runtime.probe_last = {
+                        "local": local_res,
+                        "remote": remote_res,
+                        "tested_at": _now(),
+                        "auto": True,
+                    }
+                    runtime.event_bus.broadcast_raw({"type": "tunnel_status", "effective_state": eff})
+            except asyncio.CancelledError:
+                break
+            except Exception:
+                pass
+
     @asynccontextmanager
     async def _combined_lifespan(starlette_app):
         runtime.event_bus.attach_loop(asyncio.get_running_loop())
         poller = asyncio.create_task(_poll_running_agy_tasks())
         cap_poller = asyncio.create_task(_poll_agy_capabilities())
         upd_poller = asyncio.create_task(_auto_check_updates())
+        probe_poller = asyncio.create_task(_auto_verify_tunnel_probe())
         try:
             async with orig_lifespan(starlette_app) as state:
                 yield state
@@ -4587,7 +4653,8 @@ def build_app(runtime: HubRuntime) -> object:
             poller.cancel()
             cap_poller.cancel()
             upd_poller.cancel()
-            for task_bg in (poller, cap_poller, upd_poller):
+            probe_poller.cancel()
+            for task_bg in (poller, cap_poller, upd_poller, probe_poller):
                 try:
                     await task_bg
                 except asyncio.CancelledError:

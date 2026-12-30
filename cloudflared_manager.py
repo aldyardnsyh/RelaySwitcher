@@ -26,8 +26,18 @@ TRYCLOUDFLARE_RE = re.compile(
     r"https://(?!api\.|www\.)[a-z0-9-]+\.trycloudflare\.com\b",
     re.IGNORECASE,
 )
+PINGGY_URL_RE = re.compile(
+    r"https://[a-z0-9.-]+\.(?:pinggy\.net|pinggy-free\.link|pinggy\.link)\b",
+    re.IGNORECASE,
+)
+LHR_URL_RE = re.compile(
+    r"https://[a-z0-9.-]+\.lhr\.life\b",
+    re.IGNORECASE,
+)
+ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;]*[a-zA-Z]")
 METRICS_ADDR_RE = re.compile(r"127\.0\.0\.1:(\d+)")
 
+VALID_TUNNEL_PROVIDERS: tuple[str, ...] = ("auto", "cloudflare", "pinggy", "localhost_run")
 TUNNEL_PROTOCOL = "http2"
 TUNNEL_EDGE_IP_VERSION = "4"
 TUNNEL_METRICS_ADDR = "127.0.0.1:0"
@@ -49,10 +59,11 @@ RATE_LIMIT_BACKOFF_BASE_SECONDS = 30.0
 RATE_LIMIT_BACKOFF_MAX_SECONDS = 180.0
 HEALTHY_UPTIME_RESET_SECONDS = 15.0
 CONNECT_TIMEOUT_SECONDS = 35.0
+AUTO_FAILOVER_CONNECT_TIMEOUT_SECONDS = 18.0
 
-# DNS verification timing (avoid hammering early NXDOMAIN negative cache, SOA TTL ~60s)
-DNS_INITIAL_DELAY_SECONDS = 1.0
-DNS_VERIFY_DELAYS: tuple[float, ...] = (3.0, 4.0)
+# DNS verification timing: wait 4s before first lookup to avoid poisoning negative DNS cache (SOA TTL 60s)
+DNS_INITIAL_DELAY_SECONDS = 4.0
+DNS_VERIFY_DELAYS: tuple[float, ...] = (4.0, 5.0)
 DNS_BG_RECHECK_INTERVALS: tuple[float, ...] = (15.0, 20.0, 30.0, 30.0, 45.0, 60.0)
 
 # Loopback-only diagnostic DNS probe targets
@@ -215,12 +226,12 @@ def _get_process_image_name(pid: int) -> str | None:
         _kernel32.CloseHandle(h_proc)
 
 
-def _terminate_pid_if_cloudflared(pid: int) -> bool:
-    """Safely terminate a stale PID ONLY if it is verified to be cloudflared.exe."""
+def _terminate_pid_if_tunnel_proc(pid: int, allowed_names: tuple[str, ...] = ("cloudflared.exe", "ssh.exe")) -> bool:
+    """Safely terminate a stale tracked PID ONLY if its image name is in allowed_names."""
     if sys.platform != "win32" or _kernel32 is None or pid <= 0 or pid == os.getpid():
         return False
     image_path = _get_process_image_name(pid)
-    if not image_path or Path(image_path).name.lower() != "cloudflared.exe":
+    if not image_path or Path(image_path).name.lower() not in allowed_names:
         return False
     h_proc = _kernel32.OpenProcess(_PROCESS_TERMINATE | _SYNCHRONIZE, False, pid)
     if not h_proc:
@@ -232,6 +243,11 @@ def _terminate_pid_if_cloudflared(pid: int) -> bool:
         return False
     finally:
         _kernel32.CloseHandle(h_proc)
+
+
+def _terminate_pid_if_cloudflared(pid: int) -> bool:
+    """Safely terminate a stale PID ONLY if it is verified to be cloudflared.exe."""
+    return _terminate_pid_if_tunnel_proc(pid, allowed_names=("cloudflared.exe",))
 
 
 def _cmdline_targets_port(cmdline: str, port: int | None) -> bool:
@@ -341,6 +357,75 @@ def locate_cloudflared(
     return (None, "missing")
 
 
+def find_ssh_binary() -> str | None:
+    """Locate native OpenSSH client (built into Windows 10/11 and POSIX)."""
+    found = shutil.which("ssh")
+    if found:
+        return found
+    if sys.platform == "win32":
+        win_ssh = Path(r"C:\Windows\System32\OpenSSH\ssh.exe")
+        if win_ssh.is_file():
+            return str(win_ssh)
+    return None
+
+
+def find_ssh_keygen() -> str | None:
+    found = shutil.which("ssh-keygen")
+    if found:
+        return found
+    if sys.platform == "win32":
+        win_kg = Path(r"C:\Windows\System32\OpenSSH\ssh-keygen.exe")
+        if win_kg.is_file():
+            return str(win_kg)
+    return None
+
+
+def _ensure_tunnel_ssh_key(data_dir: Path) -> str | None:
+    """Create or reuse an isolated passwordless Ed25519 key strictly inside data_dir.
+
+    Never touches the user's ~/.ssh keys and prevents interactive passphrase prompts.
+    """
+    key_path = Path(data_dir).resolve() / "relay_tunnel_ed25519"
+    if key_path.is_file():
+        return str(key_path)
+    keygen = find_ssh_keygen()
+    if not keygen:
+        return None
+    try:
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        res = subprocess.run(
+            [keygen, "-t", "ed25519", "-N", "", "-f", str(key_path), "-q"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            creationflags=creationflags,
+        )
+        if res.returncode == 0 and key_path.is_file():
+            return str(key_path)
+    except Exception:
+        pass
+    return None
+
+
+def pick_preferred_pinggy_url(urls: list[str]) -> str:
+    """Prefer *.free.pinggy.net (resolves on WARP and public DNS) over *.pinggy-free.link."""
+    for u in urls:
+        if ".free.pinggy.net" in u.lower():
+            return u
+    return urls[0] if urls else ""
+
+
+def provider_display_label(active_provider: str) -> str:
+    labels = {
+        "cloudflare_named": "Named Tunnel",
+        "cloudflare": "Cloudflare Quick",
+        "pinggy": "Pinggy (Port 443)",
+        "localhost_run": "localhost.run (SSH)",
+    }
+    return labels.get(active_provider, active_provider or "Tunnel")
+
+
 def find_cloudflared(
     app_dir: Path | None = None,
     data_dir: Path | None = None,
@@ -427,18 +512,42 @@ def _extract_hostname(url: str) -> str:
 
 
 def _resolve_hostname_ipv4(hostname: str) -> tuple[bool, list[str], str]:
-    """Resolve hostname via IPv4-preferred system DNS without stalling on IPv6-less hosts."""
+    """Resolve hostname via IPv4-preferred system DNS, rejecting local sinkholes like 0.0.0.0."""
     host = _extract_hostname(hostname)
     if not host:
         return (False, [], "empty_hostname")
     try:
         infos = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
-        ips = sorted({str(info[4][0]) for info in infos if info and info[4]})
+        raw_ips = sorted({str(info[4][0]) for info in infos if info and info[4]})
+        ips = [ip for ip in raw_ips if ip not in ("0.0.0.0", "127.0.0.1", "127.0.2.2", "127.0.2.3")]
         if ips:
             return (True, ips, "")
+        if raw_ips:
+            return (False, [], "local_sinkhole")
         return (False, [], "no_ipv4_records")
     except OSError as exc:
         return (False, [], str(exc))
+
+
+def _check_google_doh(hostname: str) -> tuple[bool | None, str]:
+    """Read-only Google DoH lookup (matches Google Gemini's resolver) for WARP sinkhole disambiguation."""
+    host = _extract_hostname(hostname)
+    if not host:
+        return (None, "empty_hostname")
+    url = f"https://dns.google/resolve?name={host}&type=A"
+    try:
+        with urllib.request.urlopen(url, timeout=3.0) as resp:
+            data = json.loads(resp.read(8192).decode("utf-8", errors="replace"))
+        status = int(data.get("Status", -1))
+        if status == 3:
+            return (False, "NXDOMAIN")
+        answers = data.get("Answer") or []
+        ips = [str(a.get("data")) for a in answers if int(a.get("type", 0)) == 1 and a.get("data")]
+        if status == 0 and ips:
+            return (True, ips[0])
+        return (None, f"DOH_STATUS_{status}")
+    except Exception as exc:
+        return (None, str(exc)[:80])
 
 
 def _check_authoritative_doh(hostname: str) -> tuple[bool | None, str]:
@@ -610,6 +719,12 @@ class CloudflaredManager:
         bin_path, bin_source = locate_cloudflared(app_dir=self._app_dir, data_dir=self._data_dir)
         self._binary_path: str | None = bin_path
         self._binary_source: str = bin_source
+        self._ssh_path: str | None = find_ssh_binary()
+        self._configured_provider: str = "auto"
+        self._active_provider: str = "cloudflare"
+        self._provider_queue: list[str] = ["cloudflare"]
+        self._provider_idx: int = 0
+        self._failover_triggered: bool = False
         self._logs: deque[dict[str, str]] = deque(maxlen=150)
         self._on_state_change = on_state_change
         self._pid_file: Path = Path(pid_file) if pid_file is not None else (self._data_dir / "cloudflared.pid")
@@ -617,7 +732,7 @@ class CloudflaredManager:
         self._generation = 0
         self._consecutive_failures = 0
         self._next_retry_seconds = 0
-        self._last_launch: tuple[int, str, str] | None = None
+        self._last_launch: tuple[int, str, str, str] | None = None
         self._started_monotonic: float | None = None
         self._registered: bool = False
         self._metrics_url: str = ""
@@ -740,8 +855,8 @@ class CloudflaredManager:
         if stale_pid is None:
             self._remove_pid_file()
         elif active_pid is None or stale_pid != active_pid:
-            if _terminate_pid_if_cloudflared(stale_pid):
-                self._log("info", f"Membersihkan proses cloudflared sisa (PID {stale_pid}).")
+            if _terminate_pid_if_tunnel_proc(stale_pid):
+                self._log("info", f"Membersihkan proses tunnel sisa (PID {stale_pid}).")
             self._remove_pid_file(expected_pid=stale_pid)
 
         # Also clean orphan cloudflared.exe processes specifically targeting our loopback port
@@ -779,6 +894,11 @@ class CloudflaredManager:
             return {
                 "state": self._state,
                 "effective_state": eff_state,
+                "provider": self._configured_provider,
+                "active_provider": self._active_provider,
+                "provider_label": provider_display_label(self._active_provider),
+                "failover_active": self._failover_triggered,
+                "ssh_available": bool(self._ssh_path),
                 "public_url": self._public_url,
                 "pending_url": self._pending_url,
                 "error": self._error,
@@ -802,12 +922,14 @@ class CloudflaredManager:
                     "uptime_seconds": uptime,
                     "registered": self._registered,
                     "effective_state": eff_state,
+                    "active_provider": self._active_provider,
+                    "failover_active": self._failover_triggered,
                     "dns_ready": self._dns_ready,
                     "dns_status": self._dns_status,
                     "error_category": self._error_category,
                     "last_protocol": self._protocol,
                     "edge_ip_version": self._edge_ip_version,
-                    "fallback_active": self._profile_index > 0,
+                    "fallback_active": self._profile_index > 0 or self._failover_triggered,
                     "recommended_action": recommended,
                 },
                 "logs": list(self._logs),
@@ -946,14 +1068,87 @@ class CloudflaredManager:
         port: int,
         named_tunnel_token: str = "",
         named_tunnel_hostname: str = "",
+        provider: str = "auto",
     ) -> None:
         self.stop()
+        clean_provider = (provider or "auto").strip().lower()
+        if clean_provider not in VALID_TUNNEL_PROVIDERS:
+            clean_provider = "auto"
+
+        cf_bin, cf_src = locate_cloudflared(app_dir=self._app_dir, data_dir=self._data_dir)
+        ssh_bin = find_ssh_binary()
+
+        if named_tunnel_token.strip() and named_tunnel_hostname.strip():
+            queue = ["cloudflare_named"]
+        elif clean_provider == "auto":
+            queue = []
+            if cf_bin:
+                queue.append("cloudflare")
+            if ssh_bin:
+                queue.extend(["pinggy", "localhost_run"])
+            if not queue:
+                queue = ["cloudflare"]
+        else:
+            queue = [clean_provider]
+
         with self._lock:
+            self._stop_requested = False
+            self._binary_path = cf_bin
+            self._binary_source = cf_src
+            self._ssh_path = ssh_bin
+            self._configured_provider = clean_provider
+            self._provider_queue = queue
+            self._provider_idx = 0
+            self._active_provider = queue[0]
+            self._failover_triggered = False
             self._consecutive_failures = 0
             self._profile_index = 0
             self._next_retry_seconds = 0
-            self._last_launch = (port, named_tunnel_token, named_tunnel_hostname)
+            self._last_launch = (port, named_tunnel_token, named_tunnel_hostname, clean_provider)
         self._start_process(port, named_tunnel_token, named_tunnel_hostname)
+
+    def _has_next_provider_locked(self) -> bool:
+        return (self._provider_idx + 1) < len(self._provider_queue)
+
+    def _failover_to_next_provider(self, generation: int, reason: str) -> bool:
+        """Cleanly switch from a failing tunnel provider to the next provider in _provider_queue."""
+        with self._lock:
+            if (
+                self._stop_requested
+                or self._generation != generation
+                or self._last_launch is None
+                or not self._has_next_provider_locked()
+            ):
+                return False
+            prev_provider = self._active_provider
+            self._provider_idx += 1
+            next_provider = self._provider_queue[self._provider_idx]
+            self._active_provider = next_provider
+            self._failover_triggered = True
+            self._consecutive_failures = 0
+            self._profile_index = 0
+            self._cancel_retry_timer_locked()
+            self._cancel_events_locked()
+            # Bump generation so exiting old proc never schedules a duplicate retry.
+            self._generation += 1
+            proc = self._proc
+            job_handle = self._job_handle
+            self._proc = None
+            self._job_handle = None
+            port, token, hostname, _ = self._last_launch
+
+        self._log(
+            "info",
+            f"{provider_display_label(prev_provider)} tidak tersedia ({reason}). "
+            f"Beralih otomatis ke {provider_display_label(next_provider)}...",
+        )
+        self._terminate_proc_and_job(proc, job_handle)
+        threading.Thread(
+            target=self._start_process,
+            args=(port, token, hostname),
+            daemon=True,
+        ).start()
+        return True
 
     def _start_process(
         self,
@@ -964,14 +1159,18 @@ class CloudflaredManager:
         self._cleanup_stale_pid_file(port=port)
 
         binary, binary_source = locate_cloudflared(app_dir=self._app_dir, data_dir=self._data_dir)
+        ssh_bin = find_ssh_binary()
         with self._lock:
             self._binary_path = binary
             self._binary_source = binary_source
+            self._ssh_path = ssh_bin
             self._stop_requested = False
             self._cancel_retry_timer_locked()
             self._cancel_events_locked()
             self._generation += 1
             generation = self._generation
+            active_provider = self._active_provider
+            has_fallback = self._has_next_provider_locked()
             protocol, edge_ip_version = _select_fallback_profile(self._profile_index)
             self._protocol = protocol
             self._edge_ip_version = edge_ip_version
@@ -990,8 +1189,14 @@ class CloudflaredManager:
             self._watchdog_cancel = watchdog_cancel
             self._dns_cancel = dns_cancel
 
+        if active_provider in ("pinggy", "localhost_run"):
+            self._start_ssh_process(active_provider, port, generation, watchdog_cancel, dns_cancel)
+            return
+
         if not binary:
-            msg = "cloudflared.exe tidak ditemukan. Install lewat winget install Cloudflare.cloudflared lalu klik Restart Tunnel."
+            if has_fallback and self._failover_to_next_provider(generation, "cloudflared belum terpasang"):
+                return
+            msg = "cloudflared.exe tidak ditemukan. Pilih penyedia Pinggy/Otomatis atau install cloudflared."
             self._log("error", msg)
             self._set_state("error", error=msg, url="", error_category="binary_missing")
             return
@@ -1070,9 +1275,11 @@ class CloudflaredManager:
         )
         self._reader_thread.start()
 
-        # Cancellable watchdog: never stay silently stuck in 'connecting' forever.
+        # Cancellable watchdog: fail over quickly in auto mode if primary provider stalls.
+        timeout_sec = AUTO_FAILOVER_CONNECT_TIMEOUT_SECONDS if has_fallback else CONNECT_TIMEOUT_SECONDS
+
         def _connect_watchdog() -> None:
-            woken = watchdog_cancel.wait(CONNECT_TIMEOUT_SECONDS)
+            woken = watchdog_cancel.wait(timeout_sec)
             if woken:
                 return
             with self._lock:
@@ -1087,16 +1294,301 @@ class CloudflaredManager:
                     self._timeout_triggered_gen = generation
                     self._error_category = "timeout"
             if still_stuck:
+                if has_fallback and self._failover_to_next_provider(generation, f"timeout {int(timeout_sec)} dtk"):
+                    return
                 msg = (
-                    f"Tunnel belum mendapat konfirmasi koneksi dalam {int(CONNECT_TIMEOUT_SECONDS)} detik "
+                    f"Tunnel belum mendapat konfirmasi koneksi dalam {int(timeout_sec)} detik "
                     f"({proto_label}). Mencoba fallback otomatis..."
                 )
                 self._log("error", msg)
-                # Pop job handle atomically so _read_output cannot double-close it.
                 job_to_close = self._pop_job_if_current(proc, generation)
                 self._terminate_proc_and_job(proc, job_to_close)
 
         threading.Thread(target=_connect_watchdog, daemon=True).start()
+
+    def _start_ssh_process(
+        self,
+        active_provider: str,
+        port: int,
+        generation: int,
+        watchdog_cancel: threading.Event,
+        dns_cancel: threading.Event,
+    ) -> None:
+        ssh_bin = self._ssh_path or find_ssh_binary()
+        with self._lock:
+            has_fallback = self._has_next_provider_locked()
+        if not ssh_bin:
+            if has_fallback and self._failover_to_next_provider(generation, "OpenSSH tidak ditemukan"):
+                return
+            msg = "OpenSSH (ssh.exe) tidak ditemukan di sistem. Pilih penyedia Cloudflare atau aktifkan OpenSSH Windows."
+            self._log("error", msg)
+            self._set_state("error", error=msg, url="", error_category="binary_missing")
+            return
+
+        null_known = "NUL" if sys.platform == "win32" else "/dev/null"
+        base_ssh = [
+            ssh_bin,
+            "-o", "StrictHostKeyChecking=no",
+            "-o", f"UserKnownHostsFile={null_known}",
+            "-o", "BatchMode=yes",
+            "-o", "ExitOnForwardFailure=yes",
+            "-o", "ServerAliveInterval=30",
+            "-o", "ServerAliveCountMax=3",
+            "-o", "ConnectTimeout=10",
+            "-T",
+        ]
+
+        if active_provider == "pinggy":
+            key_path = _ensure_tunnel_ssh_key(self._data_dir)
+            if not key_path:
+                if has_fallback and self._failover_to_next_provider(generation, "gagal membuat kunci SSH lokal"):
+                    return
+                msg = "Gagal menyiapkan kunci SSH lokal untuk Pinggy."
+                self._log("error", msg)
+                self._set_state("error", error=msg, url="", error_category="process")
+                return
+            cmd = [
+                *base_ssh,
+                "-o", "IdentitiesOnly=yes",
+                "-i", key_path,
+                "-p", "443",
+                f"-R0:127.0.0.1:{port}",
+                "a.pinggy.io",
+            ]
+            proto_name = "ssh-443"
+            mode_label = f"Pinggy HTTPS (Port 443) -> http://127.0.0.1:{port}"
+        else:
+            cmd = [
+                *base_ssh,
+                "-o", "PubkeyAuthentication=no",
+                "-R", f"80:127.0.0.1:{port}",
+                "nokey@localhost.run",
+            ]
+            proto_name = "ssh-22"
+            mode_label = f"localhost.run HTTPS (SSH) -> http://127.0.0.1:{port}"
+
+        with self._lock:
+            if self._stop_requested or self._generation != generation:
+                return
+            self._protocol = proto_name
+            self._edge_ip_version = "4"
+
+        self._set_state("connecting", error="", url="", error_category="")
+        self._log("info", f"Memulai {mode_label}")
+
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        job_handle = _create_kill_on_close_job()
+        try:
+            proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                stdin=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
+                creationflags=creationflags,
+            )
+        except Exception as exc:
+            _close_job_handle(job_handle)
+            if has_fallback and self._failover_to_next_provider(generation, str(exc)[:60]):
+                return
+            msg = f"Gagal menjalankan OpenSSH untuk {provider_display_label(active_provider)}: {exc}"
+            self._log("error", msg)
+            self._set_state("error", error=msg, url="", error_category="process")
+            return
+
+        if job_handle and not _assign_proc_to_job(job_handle, proc):
+            _close_job_handle(job_handle)
+            job_handle = None
+
+        self._write_pid_file(proc.pid)
+
+        with self._lock:
+            if self._stop_requested or self._generation != generation:
+                should_abort = True
+            else:
+                self._proc = proc
+                self._job_handle = job_handle
+                should_abort = False
+
+        if should_abort:
+            self._terminate_proc_and_job(proc, job_handle)
+            return
+
+        self._reader_thread = threading.Thread(
+            target=self._read_ssh_output,
+            args=(proc, active_provider, generation, watchdog_cancel, dns_cancel),
+            daemon=True,
+        )
+        self._reader_thread.start()
+
+        timeout_sec = AUTO_FAILOVER_CONNECT_TIMEOUT_SECONDS if has_fallback else 22.0
+
+        def _ssh_watchdog() -> None:
+            if watchdog_cancel.wait(timeout_sec):
+                return
+            with self._lock:
+                still_stuck = (
+                    self._generation == generation
+                    and self._proc is proc
+                    and self._state == "connecting"
+                    and not self._registered
+                    and not self._stop_requested
+                )
+                if still_stuck:
+                    self._timeout_triggered_gen = generation
+                    self._error_category = "timeout"
+            if still_stuck:
+                if has_fallback and self._failover_to_next_provider(generation, f"timeout {int(timeout_sec)} dtk"):
+                    return
+                self._log("error", f"{provider_display_label(active_provider)} timeout setelah {int(timeout_sec)} detik.")
+                job_to_close = self._pop_job_if_current(proc, generation)
+                self._terminate_proc_and_job(proc, job_to_close)
+
+        threading.Thread(target=_ssh_watchdog, daemon=True).start()
+
+    def _read_ssh_output(
+        self,
+        proc: subprocess.Popen,
+        active_provider: str,
+        generation: int,
+        watchdog_cancel: threading.Event,
+        dns_cancel: threading.Event,
+    ) -> None:
+        assert proc.stdout is not None
+        url_re = PINGGY_URL_RE if active_provider == "pinggy" else LHR_URL_RE
+        seen_urls: list[str] = []
+        url_selected = False
+        connected_at: float | None = None
+        last_err_snippet = ""
+        fallback_timer: threading.Timer | None = None
+
+        def _commit_ssh_url(chosen: str) -> None:
+            nonlocal url_selected, connected_at
+            if url_selected or not chosen:
+                return
+            url_selected = True
+            connected_at = time.monotonic()
+            watchdog_cancel.set()
+            host = _extract_hostname(chosen)
+            with self._lock:
+                if self._stop_requested or self._generation != generation or self._proc is not proc or self._registered:
+                    return
+                self._registered = True
+                self._ready_connections = 1
+                self._pending_url = chosen
+                self._dns_status = "propagating"
+            ok, ips, err = _resolve_hostname_ipv4(host)
+            checked_at = datetime.now().isoformat(timespec="seconds")
+            if not ok and active_provider == "localhost_run" and err == "local_sinkhole":
+                doh_ok, doh_ip = _check_google_doh(host)
+                if doh_ok:
+                    ok = True
+                    ips = [doh_ip]
+                    self._log(
+                        "info",
+                        f"DNS global {host} aktif ({doh_ip}); resolver lokal WARP menyaring .lhr.life tetapi Gemini tetap dapat mengaksesnya.",
+                    )
+            with self._lock:
+                if self._stop_requested or self._generation != generation:
+                    return
+                self._dns_checked_at = checked_at
+                if ok:
+                    self._dns_ready = True
+                    self._dns_status = "ready"
+                    self._dns_error = ""
+                    self._pending_url = ""
+                else:
+                    self._dns_ready = False
+                    self._dns_status = "pending"
+                    self._dns_error = err or "DNS belum teresolusi"
+            if ok:
+                self._log("info", f"{provider_display_label(active_provider)} aktif: {chosen} ({ips[0]}).")
+                self._set_state("connected", error="", url=chosen, error_category="")
+            else:
+                if self._failover_to_next_provider(generation, f"DNS {host} tidak teresolusi ({err})"):
+                    return
+                self._log("info", f"{provider_display_label(active_provider)} aktif namun DNS {host} belum siap ({err}).")
+                self._set_state("connected", error="", url=chosen, error_category="")
+
+        try:
+            for raw_line in proc.stdout:
+                line = ANSI_ESCAPE_RE.sub("", raw_line).strip()
+                if not line:
+                    continue
+                lower = line.lower()
+                # Skip noisy ASCII QR / banner lines and Pinggy byte-counter telemetry
+                if len(line) > 40 and all(ch in " #█▀▄▌▐░▒▓─│┌┐└┘" for ch in line):
+                    continue
+                if re.match(r"^RB:\s*\d+,\s*SB:\s*\d+", line):
+                    continue
+                is_err = any(k in lower for k in ("permission denied", "connection refused", "timed out", "failed", "error"))
+                if "permanently added" not in lower:
+                    self._log("error" if is_err else "info", line[:220])
+                if is_err:
+                    last_err_snippet = line[:140]
+
+                if not url_selected:
+                    for m in url_re.finditer(line):
+                        cand = m.group(0).rstrip(".,])")
+                        if cand not in seen_urls:
+                            seen_urls.append(cand)
+                    if seen_urls:
+                        if active_provider == "pinggy":
+                            # Prefer *.free.pinggy.net immediately; if only *.pinggy-free.link seen, wait 2.5s
+                            pref = next((u for u in seen_urls if ".free.pinggy.net" in u.lower()), "")
+                            if pref:
+                                if fallback_timer is not None:
+                                    fallback_timer.cancel()
+                                threading.Thread(target=_commit_ssh_url, args=(pref,), daemon=True).start()
+                            elif fallback_timer is None:
+                                fallback_timer = threading.Timer(
+                                    2.5,
+                                    lambda: _commit_ssh_url(pick_preferred_pinggy_url(seen_urls)),
+                                )
+                                fallback_timer.daemon = True
+                                fallback_timer.start()
+                        else:
+                            threading.Thread(target=_commit_ssh_url, args=(seen_urls[0],), daemon=True).start()
+        finally:
+            if fallback_timer is not None:
+                fallback_timer.cancel()
+            watchdog_cancel.set()
+            dns_cancel.set()
+            try:
+                if proc.poll() is None:
+                    proc.wait(timeout=2)
+            except Exception:
+                pass
+            code = proc.poll()
+            job_to_close: int | None = None
+            timeout_triggered = False
+            with self._lock:
+                was_stopped = self._stop_requested
+                is_current = self._generation == generation and self._proc is proc
+                if is_current:
+                    self._proc = None
+                    job_to_close = self._job_handle
+                    self._job_handle = None
+                    self._ready_connections = 0
+                    self._registered = False
+                    timeout_triggered = self._timeout_triggered_gen == generation
+                    if (
+                        url_selected
+                        and connected_at is not None
+                        and (time.monotonic() - connected_at) >= HEALTHY_UPTIME_RESET_SECONDS
+                    ):
+                        self._consecutive_failures = 0
+            _close_job_handle(job_to_close)
+            self._remove_pid_file(expected_pid=proc.pid)
+
+            if is_current and not was_stopped:
+                if not url_selected and self._failover_to_next_provider(generation, last_err_snippet or f"exit {code}"):
+                    return
+                cat = "timeout" if timeout_triggered else "network"
+                self._schedule_retry(generation, code, cat, last_err_snippet[:90])
 
     def _terminate_proc_and_job(self, proc: subprocess.Popen | None, job_handle: int | None) -> None:
         pid = proc.pid if proc is not None else None
@@ -1162,8 +1654,24 @@ class CloudflaredManager:
             if wait_next > 0 and dns_cancel.wait(wait_next):
                 return
 
-        # Still unresolved after grace window: do NOT kill the registered tunnel (avoids 429 churn).
-        # Report connected with dns_ready=False so UI/probes show honest propagation status.
+        # Still unresolved after grace window: in Auto mode with a fallback provider available,
+        # check authoritative DNS and fail over immediately instead of stranding the user on NXDOMAIN.
+        with self._lock:
+            if self._stop_requested or self._generation != generation:
+                return
+            can_failover = self._has_next_provider_locked() and self._active_provider == "cloudflare"
+        if can_failover:
+            doh_ok, doh_detail = _check_authoritative_doh(host)
+            reason = (
+                "DNS Cloudflare NXDOMAIN"
+                if (doh_ok is False and doh_detail == "NXDOMAIN")
+                else f"DNS belum propagasi ({last_err or doh_detail})"
+            )
+            if self._failover_to_next_provider(generation, reason):
+                return
+
+        # Single-provider or last provider: do NOT kill the registered tunnel (avoids 429 churn).
+        # Report honest dns_pending / dns_error state until DNS propagates.
         with self._lock:
             if self._stop_requested or self._generation != generation:
                 return
@@ -1253,6 +1761,7 @@ class CloudflaredManager:
         with self._lock:
             if self._stop_requested or self._generation != generation or self._last_launch is None:
                 return
+            can_failover = self._has_next_provider_locked()
             self._consecutive_failures += 1
             attempt = self._consecutive_failures
             launch_args = self._last_launch
@@ -1261,6 +1770,10 @@ class CloudflaredManager:
             if category in ("timeout", "network", "edge", "process"):
                 self._profile_index = (self._profile_index + 1) % len(FALLBACK_PROFILES)
             next_proto, next_v = _select_fallback_profile(self._profile_index)
+
+        if can_failover and (category in ("rate_limit", "binary_missing", "timeout") or attempt >= 2):
+            if self._failover_to_next_provider(generation, f"{category} (exit {exit_code})"):
+                return
 
         if attempt > MAX_AUTO_RETRIES:
             hint = _recommended_action_for_category(category)
@@ -1293,7 +1806,7 @@ class CloudflaredManager:
                     return
                 self._retry_timer = None
                 self._next_retry_seconds = 0
-            port, token, hostname = launch_args
+            port, token, hostname = launch_args[0], launch_args[1], launch_args[2]
             self._start_process(port, token, hostname)
 
         timer = threading.Timer(delay, _do_retry)

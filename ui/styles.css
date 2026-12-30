@@ -559,6 +559,38 @@ body {
   justify-content: space-between;
   gap: 12px;
   margin-bottom: 13px;
+  flex-wrap: wrap;
+}
+
+.gemini-head-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.provider-select {
+  appearance: auto;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--ink);
+  background: var(--bg-input);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-control);
+  padding: 4px 8px;
+  min-height: 28px;
+  cursor: pointer;
+}
+
+.provider-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.provider-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 .card-head-text {

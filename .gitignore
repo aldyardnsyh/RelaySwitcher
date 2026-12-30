@@ -23,6 +23,7 @@ logs/
 *.pem
 *.key
 *.pfx
+relay_tunnel_ed25519*
 
 # Python virtual environments and caches
 .venv/

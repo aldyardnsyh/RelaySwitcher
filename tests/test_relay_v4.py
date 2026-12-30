@@ -669,7 +669,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         # state_payload exposes v5.0 RelaySwitcher name/version and tunnel health fields
         st = self.client.get("/api/state").json()
         self.assertEqual(st["app"]["name"], "RelaySwitcher")
-        self.assertEqual(st["app"]["version"], "1.2.1")
+        self.assertEqual(st["app"]["version"], "1.3.0")
         self.assertIn("dns_ready", st["tunnel"])
         self.assertIn("dns_status", st["tunnel"])
         self.assertIn("diagnostics", st["tunnel"])
@@ -831,7 +831,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertEqual(mcp_r.status_code, 200)
             payload_text = mcp_r.json()["result"]["content"][0]["text"]
             rs = json.loads(payload_text)
-            self.assertEqual(rs["version"], "1.2.1")
+            self.assertEqual(rs["version"], "1.3.0")
             self.assertIn("tunnel_health", rs)
             self.assertIn("opencode_sessions", rs)
             self.assertIn("gemini_quota", rs)
@@ -1423,9 +1423,65 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertEqual(probe_nx.get("error_code"), "dns_nxdomain")
             self.assertIn("NXDOMAIN", probe_nx["error"])
 
-        # state_payload exposes effective_state
+        # state_payload exposes effective_state & provider fields
         st = self.client.get("/api/state").json()
         self.assertIn("effective_state", st["tunnel"])
+        self.assertEqual(st["tunnel"]["provider"], "auto")
+        self.assertIn("active_provider", st["tunnel"])
+        self.assertIn("provider_label", st["tunnel"])
+
+    def test_v130_multi_provider_failover_and_selector(self):
+        from cloudflared_manager import (
+            CloudflaredManager,
+            pick_preferred_pinggy_url,
+            provider_display_label,
+        )
+
+        # Pinggy URL picker always prefers *.free.pinggy.net (WARP + public DNS compatible)
+        self.assertEqual(
+            pick_preferred_pinggy_url([
+                "https://abc-1-2-3-4.run.pinggy-free.link",
+                "https://xyz-1-2-3-4.free.pinggy.net",
+            ]),
+            "https://xyz-1-2-3-4.free.pinggy.net",
+        )
+        self.assertEqual(provider_display_label("pinggy"), "Pinggy (Port 443)")
+
+        # Settings API validates tunnel_provider and restarts tunnel on change
+        bad = self.client.post("/api/settings", json={"tunnel_provider": "bogus_provider"})
+        self.assertEqual(bad.status_code, 422)
+
+        started_with = []
+        orig_start = self.runtime.tunnel.start
+        self.runtime.tunnel.start = lambda **kw: started_with.append(kw)
+        try:
+            ok_p = self.client.post("/api/settings", json={"tunnel_provider": "pinggy"})
+            self.assertEqual(ok_p.status_code, 200)
+            self.assertEqual(ok_p.json()["state"]["tunnel"]["provider"], "pinggy")
+            self.assertTrue(started_with and started_with[-1]["provider"] == "pinggy")
+        finally:
+            self.runtime.tunnel.start = orig_start
+
+        # Failover state machine advances cleanly from cloudflare -> pinggy on error/NXDOMAIN
+        import unittest.mock as umock
+
+        mgr = CloudflaredManager(app_dir=self.ws_dir, data_dir=self.ws_dir)
+        launched = []
+        mgr._start_process = lambda port, tok, host: launched.append(mgr._active_provider)
+        with umock.patch("cloudflared_manager.locate_cloudflared", return_value=("C:/cf.exe", "system")), \
+             umock.patch("cloudflared_manager.find_ssh_binary", return_value="C:/ssh.exe"):
+            mgr.start(port=8765, provider="auto")
+            self.assertEqual(mgr._provider_queue, ["cloudflare", "pinggy", "localhost_run"])
+            self.assertEqual(mgr._active_provider, "cloudflare")
+            gen = mgr._generation
+            # Trigger failover from cloudflare -> pinggy
+            switched = mgr._failover_to_next_provider(gen, "DNS Cloudflare NXDOMAIN")
+            self.assertTrue(switched)
+            self.assertEqual(mgr._active_provider, "pinggy")
+            self.assertTrue(mgr._failover_triggered)
+            # Named tunnel mode never attaches fallback providers
+            mgr.start(port=8765, named_tunnel_token="tok", named_tunnel_hostname="mcp.example.com", provider="auto")
+            self.assertEqual(mgr._provider_queue, ["cloudflare_named"])
 
 
 if __name__ == "__main__":

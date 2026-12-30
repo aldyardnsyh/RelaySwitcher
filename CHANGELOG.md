@@ -7,6 +7,16 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `MINOR`: Backward-compatible new features, executors, or installer enhancements.
 - `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
+## [1.3.0] - 2026-12-30
+
+### Added
+- **Zero-Config Multi-Provider HTTPS Tunnel Auto-Failover**: Added built-in OpenSSH reverse tunnel providers (`Pinggy` over port 443 and `localhost.run` over SSH using native Windows `ssh.exe` with an app-isolated Ed25519 key in `DATA_DIR` - zero extra binaries, zero accounts, zero browser interstitials). In default `auto` mode, when Cloudflare Quick Tunnel hits upstream DNS NXDOMAIN (`cloudflared#1835`), timeout, rate-limit, or missing binary, RelaySwitcher automatically fails over to Pinggy in seconds so users get a working HTTPS URL immediately.
+- **1-Click Tunnel Provider Selector**: Added a compact provider selector (`Otomatis | Pinggy | Cloudflare Quick | localhost.run`) directly on the Gemini connection panel (`POST /api/settings` `tunnel_provider`), while preserving Cloudflare Named Tunnel as permanent-URL priority when configured.
+- **Automatic End-to-End HTTPS Verification on Connect**: Added background `_auto_verify_tunnel_probe()` in `hub_core.py` lifespan to automatically verify `POST /mcp` (`tools/list`) when a fresh tunnel URL becomes DNS-ready and push live results over WebSocket.
+
+### Fixed
+- **Premature Negative DNS Cache Poisoning**: Increased Cloudflare Quick Tunnel initial DNS check delay from `1s` to `4s` and rejected local WARP sinkhole IPs (`0.0.0.0`) during IPv4 resolution checks.
+
 ## [1.2.1] - 2026-12-30
 
 ### Fixed

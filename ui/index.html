@@ -460,7 +460,15 @@
                   Buka <strong>Konektor &gt; Kustom</strong> di Gemini, lalu tempel URL MCP terenkripsi di bawah ini.
                 </p>
               </div>
-              <span class="state-tag" id="gemini-mode-tag">Quick Tunnel</span>
+              <div class="gemini-head-controls">
+                <select id="select-tunnel-provider" class="provider-select" aria-label="Pilih penyedia tunnel HTTPS">
+                  <option value="auto">Otomatis (Cloudflare -> Pinggy)</option>
+                  <option value="pinggy">Pinggy (Instan · Port 443)</option>
+                  <option value="cloudflare">Cloudflare Quick Tunnel</option>
+                  <option value="localhost_run">localhost.run (SSH)</option>
+                </select>
+                <span class="state-tag" id="gemini-mode-tag">Otomatis</span>
+              </div>
             </div>
 
             <div class="endpoint-row">

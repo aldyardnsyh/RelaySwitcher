@@ -428,11 +428,17 @@ class RelayDesktopApp:
         self.runtime = HubRuntime(tunnel=self.tunnel, on_show_window=self.show_window)
 
     def _tray_tooltip(self, state: str) -> str:
+        prov_label = ""
+        try:
+            prov_label = str(self.tunnel.snapshot().get("provider_label") or "")
+        except Exception:
+            prov_label = ""
+        conn_detail = f" ({prov_label})" if prov_label else " (Gemini & Antigravity siap)"
         labels = {
-            "connected": "RelaySwitcher: Terhubung (Gemini & Antigravity siap)",
+            "connected": f"RelaySwitcher: Terhubung{conn_detail}",
             "dns_pending": "RelaySwitcher: Tunnel terdaftar, menunggu propagasi DNS...",
             "dns_error": "RelaySwitcher: DNS tunnel belum siap (NXDOMAIN)",
-            "connecting": "RelaySwitcher: Menghubungkan Cloudflare Tunnel...",
+            "connecting": "RelaySwitcher: Menghubungkan tunnel HTTPS...",
             "error": "RelaySwitcher: Tunnel bermasalah (klik untuk periksa)",
             "stopped": "RelaySwitcher: Tunnel nonaktif (hanya lokal)",
         }
