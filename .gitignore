@@ -35,6 +35,7 @@ __pycache__/
 dist/
 build/
 *.spec
+!packaging/RelaySwitcher.spec
 *.zip
 *.tar.gz
 
