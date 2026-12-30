@@ -296,11 +296,39 @@ def _summarize_cmdline(cmdline: str) -> str:
     return redacted[:180]
 
 
-def find_cloudflared() -> str | None:
-    """Locate cloudflared.exe even when winget installed it without refreshing PATH."""
+def locate_cloudflared(
+    app_dir: Path | None = None,
+    data_dir: Path | None = None,
+) -> tuple[str | None, str]:
+    """Locate cloudflared.exe in strict priority order: bundled -> managed -> system.
+
+    Returns ``(path, source)`` where source is ``"bundled" | "managed" | "system" | "missing"``.
+    """
+    resolved_app = Path(app_dir).resolve() if app_dir is not None else Path(__file__).parent.resolve()
+    resolved_data = Path(data_dir).resolve() if data_dir is not None else None
+
+    bundled = resolved_app / "bin" / "cloudflared.exe"
+    if bundled.is_file():
+        return (str(bundled), "bundled")
+
+    managed_roots: list[Path] = []
+    if resolved_data is not None:
+        managed_roots.append(resolved_data)
+    elif getattr(sys, "frozen", False):
+        local_app = os.environ.get("LOCALAPPDATA") or str(Path.home())
+        managed_roots.append(Path(local_app) / "RelaySwitcher" / "data")
+    else:
+        managed_roots.append(resolved_app)
+
+    for root in managed_roots:
+        managed = root / "bin" / "cloudflared.exe"
+        if managed.is_file():
+            return (str(managed), "managed")
+
     found = shutil.which("cloudflared")
     if found:
-        return found
+        return (found, "system")
+
     candidates = [
         Path(r"C:\Program Files (x86)\cloudflared\cloudflared.exe"),
         Path(r"C:\Program Files\cloudflared\cloudflared.exe"),
@@ -309,8 +337,17 @@ def find_cloudflared() -> str | None:
     ]
     for path in candidates:
         if path.is_file():
-            return str(path)
-    return None
+            return (str(path), "system")
+    return (None, "missing")
+
+
+def find_cloudflared(
+    app_dir: Path | None = None,
+    data_dir: Path | None = None,
+) -> str | None:
+    """Locate cloudflared.exe (bundled -> managed -> system PATH/winget locations)."""
+    path, _source = locate_cloudflared(app_dir=app_dir, data_dir=data_dir)
+    return path
 
 
 def get_cloudflared_version(binary_path: str | None) -> str:
@@ -507,8 +544,12 @@ class CloudflaredManager:
         self,
         on_state_change: Callable[[str], None] | None = None,
         pid_file: Path | None = None,
+        app_dir: Path | None = None,
+        data_dir: Path | None = None,
     ) -> None:
         self._lock = threading.Lock()
+        self._app_dir: Path = Path(app_dir).resolve() if app_dir is not None else Path(__file__).parent.resolve()
+        self._data_dir: Path = Path(data_dir).resolve() if data_dir is not None else self._app_dir
         self._proc: subprocess.Popen | None = None
         self._job_handle: int | None = None
         self._reader_thread: threading.Thread | None = None
@@ -523,10 +564,12 @@ class CloudflaredManager:
         self._protocol: str = TUNNEL_PROTOCOL
         self._edge_ip_version: str = TUNNEL_EDGE_IP_VERSION
         self._profile_index: int = 0
-        self._binary_path: str | None = find_cloudflared()
+        bin_path, bin_source = locate_cloudflared(app_dir=self._app_dir, data_dir=self._data_dir)
+        self._binary_path: str | None = bin_path
+        self._binary_source: str = bin_source
         self._logs: deque[dict[str, str]] = deque(maxlen=150)
         self._on_state_change = on_state_change
-        self._pid_file: Path = Path(pid_file) if pid_file is not None else DEFAULT_PID_FILE
+        self._pid_file: Path = Path(pid_file) if pid_file is not None else (self._data_dir / "cloudflared.pid")
         self._stop_requested = False
         self._generation = 0
         self._consecutive_failures = 0
@@ -542,6 +585,16 @@ class CloudflaredManager:
         self._dns_checked_at: str = ""
         self._cached_version: str = ""
         self._timeout_triggered_gen: int = -1
+
+    def refresh_binary(self) -> tuple[str | None, str]:
+        """Re-scan cloudflared binary location (e.g. after 1-click download) and clear cached version."""
+        bin_path, bin_source = locate_cloudflared(app_dir=self._app_dir, data_dir=self._data_dir)
+        with self._lock:
+            if bin_path != self._binary_path:
+                self._cached_version = ""
+            self._binary_path = bin_path
+            self._binary_source = bin_source
+        return (bin_path, bin_source)
 
     def _log(self, level: str, message: str) -> None:
         entry = {
@@ -680,6 +733,7 @@ class CloudflaredManager:
                 "protocol": self._protocol,
                 "edge_ip_version": self._edge_ip_version,
                 "binary_path": self._binary_path or "",
+                "binary_source": self._binary_source,
                 "binary_found": bool(self._binary_path),
                 "dns_ready": self._dns_ready,
                 "dns_status": self._dns_status,
@@ -707,9 +761,12 @@ class CloudflaredManager:
 
     def diagnose(self, port: int | None = None) -> dict:
         """Run factual local tunnel diagnostics (read-only, bounded timeouts, no secret leakage)."""
-        binary = find_cloudflared()
+        binary, binary_source = locate_cloudflared(app_dir=self._app_dir, data_dir=self._data_dir)
         with self._lock:
+            if binary != self._binary_path:
+                self._cached_version = ""
             self._binary_path = binary
+            self._binary_source = binary_source
             if binary and not self._cached_version:
                 self._cached_version = get_cloudflared_version(binary)
             version = self._cached_version if binary else ""
@@ -803,6 +860,7 @@ class CloudflaredManager:
             "state": state,
             "binary_found": bool(binary),
             "binary_path": binary or "",
+            "binary_source": binary_source,
             "version": version,
             "protocol": protocol,
             "edge_ip_version": edge_ip_version,
@@ -851,9 +909,10 @@ class CloudflaredManager:
     ) -> None:
         self._cleanup_stale_pid_file(port=port)
 
-        binary = find_cloudflared()
+        binary, binary_source = locate_cloudflared(app_dir=self._app_dir, data_dir=self._data_dir)
         with self._lock:
             self._binary_path = binary
+            self._binary_source = binary_source
             self._stop_requested = False
             self._cancel_retry_timer_locked()
             self._cancel_events_locked()
