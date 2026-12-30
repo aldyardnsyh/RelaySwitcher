@@ -111,7 +111,7 @@ RelaySwitcher follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.P
 
 - [x] **v1.0.0**: Initial public release with zero-CLI bundled Windows installer (`cloudflared.exe`), PSHT Windows metadata, cross-executor `orchestrate_swarm`, benchmark-backed free model ranking, 2-window Gemini quota tracker, and GitHub Releases update checker.
 - [ ] **Code-signed Windows releases**: Enable Authenticode signing (`INNO_SIGNTOOL_CMD`) once a signing certificate is provisioned.
-- [ ] **Single-binary native desktop evaluation**: Track the [Architecture Stack Comparison](docs/research/ARCHITECTURE_STACK.md) to evaluate migrating from Python + pywebview toward **Wails** (Go + WebView2) or **Tauri v2** (Rust + WebView2).
+- [ ] **Single-binary native desktop evaluation**: Evaluate migrating from Python + pywebview toward **Wails** (Go + WebView2) or **Tauri v2** (Rust + WebView2) for smaller installers and lower idle RAM.
 - [ ] **Expanded cross-platform packaging**: Explore macOS and Linux release targets after Windows 1.x stabilizes.
 
 ## Documentation
@@ -120,9 +120,6 @@ RelaySwitcher follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.P
 - [Contributing Guide](CONTRIBUTING.md)
 - [Security Policy](SECURITY.md)
 - [Third-Party Notices](THIRD_PARTY_NOTICES.md)
-- [Architecture Stack Comparison](docs/research/ARCHITECTURE_STACK.md)
-- [Gemini Quota Research](docs/research/GEMINI_QUOTA_RESEARCH.md)
-- [OpenCode Free Models Research](docs/research/OPENCODE_FREE_MODELS.md)
 
 ## License & Maintainer
 
