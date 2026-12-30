@@ -1077,7 +1077,7 @@ function renderAppUpdateStatus(u) {
   const notesEl = $("#update-notes-excerpt");
   if (!u) return;
 
-  const curVer = u.current_version ? `v${String(u.current_version).replace(/^v/, "")}` : "v1.0.0";
+  const curVer = u.current_version ? `v${String(u.current_version).replace(/^v/, "")}` : "v1.1.0";
   const latVer = u.latest_version ? `v${String(u.latest_version).replace(/^v/, "")}` : "-";
   if (curEl) curEl.textContent = curVer;
   if (latEl) latEl.textContent = latVer;
@@ -1127,6 +1127,34 @@ function renderAppUpdateStatus(u) {
       notesEl.hidden = false;
     } else {
       notesEl.hidden = true;
+    }
+  }
+
+  // Dismissible top banner (only when update_available and not dismissed for this version in session)
+  const banner = $("#update-banner");
+  const bannerText = $("#update-banner-text");
+  const bannerDl = $("#update-banner-download");
+  if (banner) {
+    let dismissedVer = "";
+    try {
+      dismissedVer = sessionStorage.getItem("relayswitcher_dismissed_update") || "";
+    } catch {
+      dismissedVer = "";
+    }
+    const targetVer = String(u.latest_version || "").replace(/^v/, "");
+    if (u.update_available && targetVer && dismissedVer !== targetVer) {
+      state.latestUpdateVersion = targetVer;
+      if (bannerText) {
+        bannerText.textContent = `Pembaruan RelaySwitcher v${targetVer} tersedia (terpasang ${curVer}).`;
+      }
+      if (bannerDl) {
+        const href = u.installer_url || u.release_url || "https://github.com/aldyardnsyh/RelaySwitcher/releases";
+        bannerDl.href = href;
+        bannerDl.textContent = u.installer_name ? "Unduh Installer" : "Buka Rilis";
+      }
+      banner.hidden = false;
+    } else {
+      banner.hidden = true;
     }
   }
 }
@@ -2436,6 +2464,8 @@ function connectBoardWebSocket() {
         const msg = JSON.parse(ev.data);
         if (msg && msg.type === "board_changed") {
           scheduleBoardRefresh();
+        } else if (msg && msg.type === "update_status" && msg.update_status) {
+          renderAppUpdateStatus(msg.update_status);
         }
       } catch {
         /* ignore malformed ws message */
@@ -5500,6 +5530,27 @@ function bindEvents() {
     }
   });
   $("#btn-check-update")?.addEventListener("click", () => checkAppUpdate(true));
+  $("#btn-update-banner-dismiss")?.addEventListener("click", () => {
+    try {
+      if (state.latestUpdateVersion) {
+        sessionStorage.setItem("relayswitcher_dismissed_update", state.latestUpdateVersion);
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+    if ($("#update-banner")) $("#update-banner").hidden = true;
+  });
+
+  // Auto-recheck updates when browser regains internet connectivity (debounced 2s)
+  let onlineUpdateTimer = null;
+  window.addEventListener("online", () => {
+    if (onlineUpdateTimer) clearTimeout(onlineUpdateTimer);
+    onlineUpdateTimer = setTimeout(() => {
+      apiFetch("/api/update/check?trigger=online")
+        .then((res) => renderAppUpdateStatus(res))
+        .catch(() => {});
+    }, 2000);
+  });
   $("#btn-deps-refresh")?.addEventListener("click", () => loadDependenciesStatus(true));
   $("#btn-dep-install-cf")?.addEventListener("click", () => installCloudflaredOneClick());
   $("#btn-dep-config-oc")?.addEventListener("click", () => configureOpenCodeMcp());

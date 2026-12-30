@@ -5651,6 +5651,27 @@ html[data-theme="dark"] .crud-dialog {
   }
 }
 
+/* Dismissible macOS-style Update Banner (v1.1.0) */
+.update-banner {
+  margin: 12px 24px 0;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: var(--accent-soft-bg);
+  border: 1px solid var(--accent-soft-border);
+  color: var(--accent-soft-ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.update-banner-text {
+  font-size: 0.81rem;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
 .gem-form-foot {
   display: flex;
   align-items: center;

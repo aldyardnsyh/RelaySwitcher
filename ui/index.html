@@ -4,8 +4,8 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>RelaySwitcher</title>
-  <link rel="icon" type="image/svg+xml" href="/assets/relay-icon.svg?v=1.0.0" />
-  <link rel="alternate icon" href="/favicon.ico?v=1.0.0" />
+  <link rel="icon" type="image/svg+xml" href="/assets/relay-icon.svg?v=1.1.0" />
+  <link rel="alternate icon" href="/favicon.ico?v=1.1.0" />
   <link rel="preload" href="/ui/fonts/plus-jakarta-sans-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="preload" href="/ui/fonts/ibm-plex-mono-400-latin.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/ui/styles.css" />
@@ -16,7 +16,7 @@
     <aside class="sidebar" aria-label="Navigasi RelaySwitcher">
       <div class="sidebar-top">
         <div class="brand">
-          <img src="/assets/relay-icon.svg?v=1.0.0" alt="RelaySwitcher" width="26" height="26" class="brand-mark" />
+          <img src="/assets/relay-icon.svg?v=1.1.0" alt="RelaySwitcher" width="26" height="26" class="brand-mark" />
           <span class="brand-name">RelaySwitcher</span>
         </div>
         <span class="sidebar-port" id="sidebar-port">:8765</span>
@@ -286,6 +286,14 @@
         </div>
       </header>
 
+      <div class="update-banner" id="update-banner" role="status" aria-live="polite" hidden>
+        <span class="update-banner-text" id="update-banner-text">Pembaruan RelaySwitcher tersedia.</span>
+        <div class="action-row">
+          <a class="btn btn-primary btn-sm" id="update-banner-download" href="https://github.com/aldyardnsyh/RelaySwitcher/releases" target="_blank" rel="noopener noreferrer">Unduh Installer</a>
+          <button type="button" class="btn btn-secondary btn-sm" id="btn-update-banner-dismiss">Nanti</button>
+        </div>
+      </div>
+
       <main class="canvas" id="main-canvas">
         <!-- VIEW 1: KONEKSI -->
         <section
@@ -379,7 +387,7 @@
 
               <div class="arch-node arch-node-hub" id="arch-node-relay" data-state="connected">
                 <div class="arch-hub-mark">
-                  <img src="/assets/relay-icon.svg?v=1.0.0" alt="RelaySwitcher" width="24" height="24" />
+                  <img src="/assets/relay-icon.svg?v=1.1.0" alt="RelaySwitcher" width="24" height="24" />
                 </div>
                 <div class="arch-node-meta">
                   <div class="arch-node-title">RelaySwitcher</div>
@@ -1485,7 +1493,7 @@
                     <span class="chip" id="update-status-chip">Belum dicek</span>
                   </div>
                   <p class="card-desc">
-                    Pemeriksaan versi resmi RelaySwitcher melalui API publik GitHub Releases (read-only, tanpa telemetri).
+                    Pemeriksaan versi resmi RelaySwitcher melalui API publik GitHub Releases (read-only, tanpa telemetri). Pemeriksaan otomatis aktif saat aplikasi mulai, saat terhubung ke internet, dan berkala tiap 6 jam.
                   </p>
                 </div>
                 <div class="action-row">
@@ -1496,7 +1504,7 @@
               <div class="update-card-grid">
                 <div class="diag-cell">
                   <span class="diag-label">Versi Terpasang</span>
-                  <span class="diag-val" id="update-current-ver">v1.0.0</span>
+                  <span class="diag-val" id="update-current-ver">v1.1.0</span>
                 </div>
                 <div class="diag-cell">
                   <span class="diag-label">Rilis Terbaru</span>
