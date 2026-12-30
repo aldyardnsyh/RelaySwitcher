@@ -49,7 +49,7 @@ Download the latest `RelaySwitcher-Setup-<version>-win64.exe` (or `RelaySwitcher
 
 Verify integrity optionally:
 ```powershell
-Get-FileHash .\RelaySwitcher-Setup-1.4.0-win64.exe -Algorithm SHA256
+Get-FileHash .\RelaySwitcher-Setup-1.4.1-win64.exe -Algorithm SHA256
 ```
 
 ### 2. Connect Your AI Executors
@@ -66,10 +66,10 @@ Create a project and board in the dashboard, or let Gemini/Antigravity call `orc
 RelaySwitcher is designed around strict local-first transparency:
 
 - **100% Open Source (MIT)** and built reproducibly via GitHub Actions with published `SHA256SUMS.txt` checksums.
-- **Localhost-Only Management Surface**: The dashboard and REST API bind to `127.0.0.1` only; only the Bearer-authenticated `/mcp` endpoint is exposed through the tunnel.
+- **Localhost-Only Management Surface & Socket-Level Tunnel Isolation**: The dashboard and REST API bind strictly to `127.0.0.1:8765`, while all external tunnel traffic (`Tailscale Funnel`, `Cloudflare`, `Pinggy`, `localhost.run`) terminates on a separate isolated loopback port wrapped by `UntrustedTunnelGatewayASGI`. Requests arriving through any tunnel can never reach `/`, `/api/*`, `/ws/board`, or unauthenticated `/mcp`, regardless of HTTP headers.
 - **Zero Telemetry & Zero Credential Theft**: No usage analytics, no browser cookie scraping, and no undocumented consumer API probing.
 - **Strict NO IP/WARP Rotation Policy**: RelaySwitcher never rotates IP addresses, proxies, or WARP endpoints to evade provider limits. Failover strictly uses legitimate free-tier model switching and executor handoffs.
-- **Hardened Execution Guards**: Strict HTTPS host allowlists for `cloudflared` downloads and update checks, workspace path traversal checks, PE `MZ` + `--version` binary validation, and `shell=False` subprocess execution.
+- **Hardened Execution Guards**: Strict HTTPS host allowlists for `cloudflared` downloads and update checks, SSH host-key verification (`StrictHostKeyChecking=accept-new` with isolated `tunnel_known_hosts`), workspace path traversal checks, PE `MZ` + `--version` binary validation, and `shell=False` subprocess execution.
 - **Honest Windows SmartScreen Note**: Community builds are currently unsigned unless a code-signing certificate is supplied via `INNO_SIGNTOOL_CMD` during release builds. Windows Defender SmartScreen may show an "Unknown publisher" notice on first launch; verify the checksum against `SHA256SUMS.txt`, then click **More info > Run anyway**. Embedded Windows file properties identify the publisher as **PogungSoftwareHouseTeam (PSHT)**.
 
 See [SECURITY.md](SECURITY.md) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for details.
@@ -108,12 +108,15 @@ RelaySwitcher follows [Semantic Versioning](https://semver.org/) (`MAJOR.MINOR.P
 | `MINOR` | Backward-compatible new features, UI panels, executors, or installer capabilities | `1.0.0` -> `1.1.0` |
 | `PATCH` | Backward-compatible bug fixes, security hardening, and ranking/doc updates | `1.0.0` -> `1.0.1` |
 
-## Roadmap
+## Shipped Releases
 
-- [x] **v1.0.0**: Initial public release with zero-CLI bundled Windows installer (`cloudflared.exe`), PSHT Windows metadata, cross-executor `orchestrate_swarm`, benchmark-backed free model ranking, 2-window Gemini quota tracker, and GitHub Releases update checker.
-- [ ] **Code-signed Windows releases**: Enable Authenticode signing (`INNO_SIGNTOOL_CMD`) once a signing certificate is provisioned.
-- [ ] **Single-binary native desktop evaluation**: Evaluate migrating from Python + pywebview toward **Wails** (Go + WebView2) or **Tauri v2** (Rust + WebView2) for smaller installers and lower idle RAM.
-- [ ] **Expanded cross-platform packaging**: Explore macOS and Linux release targets after Windows 1.x stabilizes.
+Every release below is built, tested, and published on [GitHub Releases](https://github.com/aldyardnsyh/RelaySwitcher/releases) (full details in [CHANGELOG.md](CHANGELOG.md)):
+
+- **v1.4.x**: Permanent 24/7 **Tailscale Funnel** provider (zero domain purchase, no 60-minute cap) and non-poisoning `dns.google` DoH polling with a 38s auto-failover grace window + patient mode for Cloudflare Quick Tunnels.
+- **v1.3.x**: Zero-config multi-provider HTTPS auto-failover (`Cloudflare Quick -> Pinggy -> localhost.run`), automatic `POST /mcp` health verification on connect, socket-level tunnel gateway isolation (`UntrustedTunnelGatewayASGI`), strict loopback `Host` checks, and SSH host-key TOFU verification.
+- **v1.2.x**: Derived `lifecycle_state` (`active | completed | archived`), activity-based sorting, smart default board selection, card/list disambiguation parity, unified `effective_state` tunnel telemetry, and responsive/WCAG UI fixes.
+- **v1.1.0**: Automatic read-only GitHub Releases update checks (startup, reconnect, 6h periodic) with a dismissible top banner and tray shortcut.
+- **v1.0.0**: Initial Windows 10/11 release with bundled `cloudflared.exe`, PSHT metadata, `orchestrate_swarm`, benchmark-backed free OpenCode model ranking, and 2-window Gemini usage tracking.
 
 ## Documentation
 
