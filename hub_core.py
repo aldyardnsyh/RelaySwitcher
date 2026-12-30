@@ -10,6 +10,7 @@ import os
 import secrets
 import sqlite3
 import subprocess
+import sys
 import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import datetime, timezone
@@ -31,6 +32,7 @@ from starlette.websockets import WebSocket, WebSocketDisconnect
 from agy_capabilities import AgyCapabilityService
 from cloudflared_manager import CloudflaredManager
 from gemini_quota import GeminiQuotaTracker
+from update_checker import UpdateCheckerService
 from context_envelope import (
     MAX_IMAGE_BYTES,
     MAX_REFERENCES,
@@ -70,11 +72,16 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
-APP_DIR = Path(__file__).parent.resolve()
+IS_FROZEN = bool(getattr(sys, "frozen", False))
+APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)).resolve()
+DATA_DIR = Path(
+    os.environ.get("RELAY_DATA_DIR")
+    or ((Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "RelaySwitcher" / "data") if IS_FROZEN else APP_DIR)
+).resolve()
 UI_DIR = APP_DIR / "ui"
 ASSETS_DIR = APP_DIR / "assets"
-CONFIG_PATH = Path(os.environ.get("HUB_CONFIG_PATH", APP_DIR / "config.json"))
-DB_PATH = Path(os.environ.get("HUB_DB_PATH", APP_DIR / "hub.db"))
+CONFIG_PATH = Path(os.environ.get("HUB_CONFIG_PATH", DATA_DIR / "config.json"))
+DB_PATH = Path(os.environ.get("HUB_DB_PATH", DATA_DIR / "hub.db"))
 
 ANTIGRAVITY_CONFIG_PATHS = [
     Path.home() / ".gemini" / "config" / "mcp_config.json",
@@ -139,7 +146,7 @@ def save_config(cfg: dict) -> None:
 
 
 def _get_store() -> KanbanStore:
-    return KanbanStore(DB_PATH, app_dir=APP_DIR)
+    return KanbanStore(DB_PATH, app_dir=DATA_DIR)
 
 
 @contextmanager
@@ -324,7 +331,7 @@ def _publish_board_event(
 def _get_bridge():
     if _active_runtime is not None and _active_runtime.agy_bridge is not None:
         return _active_runtime.agy_bridge
-    return _make_agy_bridge(APP_DIR)
+    return _make_agy_bridge(DATA_DIR)
 
 
 EXECUTOR_CHOICES = ("antigravity", "gemini", "opencode")
@@ -469,7 +476,7 @@ def _bounded_int(value, default: int, low: int, high: int) -> int:
 def _make_opencode_manager(cfg: dict | None = None) -> OpenCodeExecutorManager:
     c = cfg if cfg is not None else _effective_config()
     return OpenCodeExecutorManager(
-        app_dir=APP_DIR,
+        app_dir=DATA_DIR,
         timeout_seconds=_bounded_int(c.get("opencode_timeout_seconds", 1800), 1800, 60, 7200),
         max_concurrent=_bounded_int(c.get("opencode_max_concurrent", 3), 3, 1, 12),
     )
@@ -2741,11 +2748,16 @@ class HubRuntime:
         self._started_monotonic = time.monotonic()
         self.probe_last: dict | None = None
         self.quota_guard_last: dict | None = None
-        self.agy_bridge = _make_agy_bridge(APP_DIR)
+        self.agy_bridge = _make_agy_bridge(DATA_DIR)
         self.opencode_manager = _make_opencode_manager(self.config)
         self.event_bus = event_bus
         init_db()
         self.gemini_quota = GeminiQuotaTracker(
+            load_cache=lambda k: _get_store().get_cache(k),
+            save_cache=lambda k, v: _get_store().set_cache(k, v),
+        )
+        self.update_checker = UpdateCheckerService(
+            current_version="5.0.0",
             load_cache=lambda k: _get_store().get_cache(k),
             save_cache=lambda k, v: _get_store().set_cache(k, v),
         )
@@ -2822,7 +2834,7 @@ class HubRuntime:
                 "agy_quota_dispatch_cooldown_seconds": int(self.config.get("agy_quota_dispatch_cooldown_seconds", 30)),
                 "started_at": self.started_at,
                 "uptime_seconds": max(0, int(time.monotonic() - self._started_monotonic)),
-                "data_dir": str(APP_DIR),
+                "data_dir": str(DATA_DIR),
                 "startup_enabled": is_startup_enabled(),
             },
             "endpoints": {
@@ -2862,6 +2874,7 @@ class HubRuntime:
             "agy_capabilities": agy_cap_view,
             "quota_guard_last": guard,
             "gemini_quota": self.gemini_quota.get_view(agy_gemini_snapshot=agy_cap_view),
+            "update_status": self.update_checker.get_cached_view(),
             "skills_summary": {
                 "total_skills": int(skill_cat.get("total_skills") or 0),
                 "total_clusters": int(skill_cat.get("total_clusters") or 0),
@@ -3204,10 +3217,13 @@ def build_app(runtime: HubRuntime) -> object:
         body = await _safe_json(request)
         agy_snap = runtime.agy_capabilities.snapshot_view()
         action = str(body.get("action") or "").strip().lower()
+        scope = str(body.get("scope") or "current").strip().lower()
         try:
             if action == "mark_reset":
                 view = runtime.gemini_quota.mark_reset(
-                    remaining_pct=body.get("remaining_pct", 100.0),
+                    scope=scope or "current",
+                    used_pct=body.get("used_pct", 0.0),
+                    remaining_pct=body.get("remaining_pct"),
                     note=str(body.get("note") or ""),
                     next_reset_at=body.get("next_reset_at"),
                     agy_gemini_snapshot=agy_snap,
@@ -3216,6 +3232,7 @@ def build_app(runtime: HubRuntime) -> object:
                 view = runtime.gemini_quota.record_rate_limit(
                     retry_after_seconds=body.get("retry_after_seconds", 0),
                     note=str(body.get("note") or ""),
+                    scope=scope or "current",
                     agy_gemini_snapshot=agy_snap,
                 )
             elif action:
@@ -3229,6 +3246,11 @@ def build_app(runtime: HubRuntime) -> object:
             return JSONResponse(_error_body("unprocessable_entity", str(exc)), status_code=422)
         _publish_board_event("gemini_quota_updated", meta={"source": view.get("source")})
         return JSONResponse({"ok": True, **view})
+
+    async def api_update_check(request: Request):
+        force = request.query_params.get("refresh", "").strip().lower() in ("1", "true", "yes")
+        res = await asyncio.to_thread(runtime.update_checker.check, force)
+        return JSONResponse(res)
 
     async def api_token_regenerate(_: Request):
         runtime.config["auth_token"] = secrets.token_urlsafe(24)
@@ -4029,7 +4051,8 @@ def build_app(runtime: HubRuntime) -> object:
         return JSONResponse({"ok": True, "state": runtime.state_payload()})
 
     async def api_open_folder(_: Request):
-        os.startfile(str(APP_DIR))
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(DATA_DIR))
         return JSONResponse({"ok": True})
 
     async def ws_board(websocket: WebSocket):
@@ -4076,6 +4099,7 @@ def build_app(runtime: HubRuntime) -> object:
         Route("/api/opencode/models", api_opencode_models, methods=["GET"]),
         Route("/api/gemini/quota", api_gemini_quota, methods=["GET"]),
         Route("/api/gemini/quota", api_gemini_quota_update, methods=["POST"]),
+        Route("/api/update/check", api_update_check, methods=["GET"]),
         Route("/api/token/regenerate", api_token_regenerate, methods=["POST"]),
         Route("/api/antigravity/install", api_antigravity_install, methods=["POST"]),
         Route("/api/antigravity/uninstall", api_antigravity_uninstall, methods=["POST"]),
