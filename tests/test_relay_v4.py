@@ -1237,7 +1237,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
                 None,
             )
             self.runtime.swarm_orchestrator._opencode = mgr
-            self.runtime.swarm_orchestrator._wait_poll = 0.05
+            self.runtime.swarm_orchestrator._wait_poll_seconds = 0.05
 
             r_sp = self.client.post(
                 "/api/swarm/spawn",
@@ -1296,6 +1296,80 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             mcp_payload = json.loads(mcp_sw.json()["result"]["content"][0]["text"])
             self.assertTrue(mcp_payload["ok"])
             self.assertTrue(any(s["swarm_id"] == sw_id for s in mcp_payload["swarms"]))
+
+    def test_v12_lifecycle_recency_sorting_and_disambiguation(self):
+        # 1. Create two projects: Project Done (all tasks done) vs Project Active (open task)
+        p_done = self.client.post("/api/projects", json={"name": "Alpha Finished"}).json()["id"]
+        p_act = self.client.post("/api/projects", json={"name": "Zeta Active"}).json()["id"]
+
+        b_done = self.client.post(
+            "/api/boards",
+            json={"name": "Done Board", "project_id": p_done, "phase_label": "Phase 1"},
+        ).json()["board"]["id"]
+        b_act = self.client.post(
+            "/api/boards",
+            json={"name": "Active Board", "project_id": p_act, "phase_label": "Phase 2"},
+        ).json()["board"]["id"]
+
+        t_done = self.client.post(
+            "/api/tasks",
+            json={"title": "Finished task", "instructions": "Done", "board_id": b_done},
+        ).json()["task"]["id"]
+        hub_core._get_store().move_task(t_done, "done", force=True)
+
+        t_act = self.client.post(
+            "/api/tasks",
+            json={"title": "Open active task", "instructions": "WIP", "board_id": b_act},
+        ).json()["task"]["id"]
+
+        # Board & Project lifecycle_state + activity propagation
+        boards = self.client.get("/api/boards").json()
+        by_bid = {b["id"]: b for b in boards["boards"]}
+        self.assertEqual(by_bid[b_done]["lifecycle_state"], "completed")
+        self.assertTrue(by_bid[b_done]["is_completed"])
+        self.assertEqual(by_bid[b_done]["done_count"], 1)
+        self.assertEqual(by_bid[b_act]["lifecycle_state"], "active")
+        self.assertFalse(by_bid[b_act]["is_completed"])
+
+        # Canonical default_board_id prefers active non-empty board over empty Main Board (#1)
+        self.assertEqual(boards["default_board_id"], b_act)
+        self.assertEqual(boards["boards"][0]["id"], b_act)
+
+        # Active project sorts BEFORE completed project even though "Alpha" < "Zeta"
+        projs = self.client.get("/api/projects").json()["projects"]
+        self.assertEqual(projs[0]["id"], p_act)
+        self.assertEqual(projs[0]["lifecycle_state"], "active")
+        self.assertEqual(projs[0]["active_board_count"], 1)
+        self.assertEqual(projs[1]["id"], p_done)
+        self.assertEqual(projs[1]["lifecycle_state"], "completed")
+        self.assertEqual(projs[1]["completed_board_count"], 1)
+        self.assertTrue(projs[1]["is_completed"])
+
+        # Activity propagation: bumping task updates board & project last_activity_at
+        old_ts = by_bid[b_act]["last_activity_at"]
+        time.sleep(0.02)
+        hub_core._get_store().post_message(t_act, "gemini", "Follow-up activity ping")
+        after_b = self.client.get(f"/api/boards/{b_act}").json()["board"]
+        self.assertGreaterEqual(after_b["last_activity_at"], old_ts)
+
+        # Multi-board task disambiguation + total_count/truncated + 404 delete_task
+        r_tasks = self.client.get(f"/api/tasks?project_id={p_act}&limit=1&sort=updated")
+        self.assertEqual(r_tasks.status_code, 200)
+        tj = r_tasks.json()
+        self.assertEqual(tj["total_count"], 1)
+        self.assertFalse(tj["truncated"])
+        self.assertEqual(tj["tasks"][0]["board_name"], "Active Board")
+        self.assertEqual(tj["tasks"][0]["board_phase"], "Phase 2")
+        self.assertEqual(tj["tasks"][0]["project_name"], "Zeta Active")
+
+        self.assertEqual(self.client.delete("/api/tasks/999999").status_code, 404)
+
+        # CSWSH protection: foreign Origin on /ws/board MUST be rejected
+        from starlette.websockets import WebSocketDisconnect
+
+        with self.assertRaises(WebSocketDisconnect):
+            with self.client.websocket_connect("/ws/board", headers={"Origin": "https://evil.example"}):
+                pass
 
 
 if __name__ == "__main__":
