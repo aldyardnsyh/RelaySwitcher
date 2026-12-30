@@ -6,6 +6,9 @@ hub.db-journal
 config.json
 bridge_state.json
 obsidian_vault/
+docs/research/
+scratch/
+*.local.*
 
 # Logs, PIDs, and local shortcuts
 logs/
@@ -14,11 +17,12 @@ logs/
 *.lnk
 *.bak
 
-# Environment and secrets
+# Environment, keys, and signing certificates
 .env
 .env.*
 *.pem
 *.key
+*.pfx
 
 # Python virtual environments and caches
 .venv/
