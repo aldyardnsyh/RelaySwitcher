@@ -398,8 +398,8 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         self.assertEqual(resp.headers.get("referrer-policy"), "no-referrer")
         tools = resp.json()["result"]["tools"]
         names = {t["name"] for t in tools}
-        self.assertEqual(len(tools), 15, f"Tools found: {sorted(names)}")
-        self.assertTrue({"manage_project", "manage_reference", "relay_status", "discover_skills"}.issubset(names))
+        self.assertEqual(len(tools), 16, f"Tools found: {sorted(names)}")
+        self.assertTrue({"manage_project", "manage_reference", "relay_status", "discover_skills", "orchestrate_swarm"}.issubset(names))
 
         # Foreign Origin on loopback /mcp MUST be 403
         evil_mcp = self.client.post(
@@ -1052,6 +1052,182 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.client.get("/api/update/check", headers={"x-forwarded-for": "203.0.113.5"}).status_code,
             403,
         )
+
+    def test_v51_publisher_deps_and_swarm_orchestrator(self):
+        from cloudflared_manager import locate_cloudflared
+        from dependency_manager import DependencyManager
+
+        # 1. Publisher & Copyright metadata + dependencies & swarms in /api/state
+        st = self.client.get("/api/state").json()
+        self.assertEqual(st["app"]["publisher"], "PogungSoftwareHouseTeam (PSHT)")
+        self.assertEqual(st["app"]["copyright"], "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)")
+        self.assertIn("dependencies", st)
+        self.assertIn("swarms", st)
+        self.assertIn("binary_source", st["tunnel"])
+
+        # 2. Bundled > managed > system lookup priority + strict HTTPS allowlist
+        with tempfile.TemporaryDirectory() as td:
+            app_d = Path(td) / "app"
+            data_d = Path(td) / "data"
+            (app_d / "bin").mkdir(parents=True)
+            (data_d / "bin").mkdir(parents=True)
+            bundled = app_d / "bin" / "cloudflared.exe"
+            managed = data_d / "bin" / "cloudflared.exe"
+            bundled.write_bytes(b"MZ" + b"\x00" * 16)
+            managed.write_bytes(b"MZ" + b"\x00" * 16)
+            p_b, s_b = locate_cloudflared(app_dir=app_d, data_dir=data_d)
+            self.assertEqual((Path(p_b).resolve(), s_b), (bundled.resolve(), "bundled"))
+            bundled.unlink()
+            p_m, s_m = locate_cloudflared(app_dir=app_d, data_dir=data_d)
+            self.assertEqual((Path(p_m).resolve(), s_m), (managed.resolve(), "managed"))
+
+            dm = DependencyManager(app_dir=app_d, data_dir=data_d, local_port=18799)
+            bad_dl = dm.install_cloudflared(download_fn=lambda _url, _dst: (_ for _ in ()).throw(ValueError("Blocked host")))
+            self.assertFalse(bad_dl["ok"])
+
+        # 3. Remote 403 guards on ALL /api/deps/* and /api/swarm/* routes
+        for method, path in (
+            ("GET", "/api/deps/status"),
+            ("POST", "/api/deps/install-cloudflared"),
+            ("POST", "/api/deps/configure-opencode"),
+            ("GET", "/api/swarm/runs"),
+            ("GET", "/api/swarm/runs/swm-test"),
+            ("POST", "/api/swarm/spawn"),
+            ("POST", "/api/swarm/stop/swm-test"),
+            ("POST", "/api/swarm/review"),
+        ):
+            rr = self.client.request(method, path, headers={"x-forwarded-for": "198.51.100.77"})
+            self.assertEqual(rr.status_code, 403, f"Expected 403 for remote {method} {path}")
+
+        # Local /api/deps/status
+        ds = self.client.get("/api/deps/status")
+        self.assertEqual(ds.status_code, 200)
+        self.assertTrue(ds.json()["ok"])
+        self.assertIn("cloudflared", ds.json())
+        self.assertIn("opencode", ds.json())
+        self.assertIn("antigravity", ds.json())
+
+        # 4. Swarm file-ownership conflict guard rejects overlapping workers BEFORE spawning
+        r_conflict = self.client.post(
+            "/api/swarm/spawn",
+            json={
+                "board_id": 1,
+                "goal": "Conflicting edits",
+                "workers": [
+                    {"role": "backend", "title": "Edit A", "instruction": "A", "owns_files": ["src/api/"]},
+                    {"role": "backend", "title": "Edit B", "instruction": "B", "owns_files": ["src/api/auth.py"]},
+                ],
+            },
+        )
+        self.assertEqual(r_conflict.status_code, 422)
+        self.assertEqual(r_conflict.json()["error"], "file_ownership_conflict")
+
+        # 5. Parallel OpenCode mock sub-agent execution + 429 failover + review respawn + stop
+        with tempfile.TemporaryDirectory() as td:
+            log_dir = Path(td) / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            mgr = hub_core.OpenCodeExecutorManager(app_dir=Path(td))
+            calls = []
+
+            def _fake_start(task_id, *, prompt, workspace_path, agent, model, title, on_exit=None):
+                calls.append((task_id, model))
+                lp = log_dir / f"opencode-task-{task_id}.log"
+                if len(calls) == 1 and model == "opencode/muse-ember-1.1-free":
+                    lp.write_text("===== PROMPT =====\nW\n===== OUTPUT =====\nError: HTTP 429 Too Many Requests\n", encoding="utf-8")
+                    if on_exit:
+                        threading.Thread(target=on_exit, args=(task_id, 1, str(lp), False, 0.2), daemon=True).start()
+                else:
+                    lp.write_text("===== PROMPT =====\nW\n===== OUTPUT =====\nCompleted clean work.\n", encoding="utf-8")
+                    if on_exit:
+                        threading.Thread(target=on_exit, args=(task_id, 0, str(lp), False, 0.2), daemon=True).start()
+                return {"ok": True, "pid": 42000 + task_id, "log_path": str(lp), "started_at": "2026-12-30T11:00:00Z"}
+
+            mgr.start = _fake_start
+            # Pre-seed model cache AND list_models so the test is 100% offline/deterministic
+            mgr._models_cache_at = time.monotonic() + 3600.0
+            mgr._models_cache = {
+                "ok": True,
+                "source": "cache",
+                "fetched_at": "2026-12-30T11:00:00Z",
+                "free_only_supported": True,
+                "models": [
+                    {"id": "opencode/muse-ember-1.1-free", "provider": "opencode", "is_free": True, "reasoning": True, "thinking": True, "toolcall": True, "context_length": 1000000, "cooldown": None},
+                    {"id": "opencode/deepseek-v4.1-flash-free", "provider": "opencode", "is_free": True, "reasoning": True, "thinking": True, "toolcall": True, "context_length": 200000, "cooldown": None},
+                ],
+                "free_models": [
+                    {"id": "opencode/muse-ember-1.1-free", "is_free": True, "reasoning": True, "thinking": True, "toolcall": True, "context_length": 1000000, "benchmark_status": "verified", "benchmark_score": 92, "score": 99, "rank": 1, "cooldown": None},
+                    {"id": "opencode/deepseek-v4.1-flash-free", "is_free": True, "reasoning": True, "thinking": True, "toolcall": True, "context_length": 200000, "benchmark_status": "verified", "benchmark_score": 90, "score": 96, "rank": 2, "cooldown": None},
+                ],
+                "recommended_primary_free": "opencode/muse-ember-1.1-free",
+                "fallback_free_chain": ["opencode/deepseek-v4.1-flash-free"],
+                "cooldowns": {},
+                "error": "",
+            }
+            mgr.list_models = lambda force_refresh=False: {**mgr._models_cache, "cooldowns": mgr.get_model_cooldowns()}
+            mgr.pick_available_model = lambda preferred="", fallback_chain=None, *, free_only=True: next(
+                (m for m in ["opencode/muse-ember-1.1-free", "opencode/deepseek-v4.1-flash-free"] if m not in mgr.get_model_cooldowns()),
+                None,
+            )
+            self.runtime.swarm_orchestrator._opencode = mgr
+            self.runtime.swarm_orchestrator._wait_poll = 0.05
+
+            r_sp = self.client.post(
+                "/api/swarm/spawn",
+                json={
+                    "board_id": 1,
+                    "goal": "Build disjoint modules",
+                    "workspace_path": str(self.ws_dir),
+                    "max_parallel": 2,
+                    "default_executor": "opencode",
+                    "workers": [
+                        {"role": "backend", "title": "API", "instruction": "Build api.py", "owns_files": ["api.py"]},
+                        {"role": "frontend", "title": "UI", "instruction": "Build ui.js", "owns_files": ["ui.js"]},
+                    ],
+                },
+            )
+            self.assertEqual(r_sp.status_code, 201)
+            sw_id = r_sp.json()["swarm"]["swarm_id"]
+            self.runtime.swarm_orchestrator.join_swarm(sw_id, timeout=5.0)
+            sw_done = self.client.get(f"/api/swarm/runs/{sw_id}").json()["swarm"]
+            self.assertEqual(sw_done["status"], "needs_review")
+            self.assertTrue(len(calls) >= 3)  # includes 429 failover retry
+
+            # Review worker 1 needs_revision -> respawns, then approve both
+            tid0 = sw_done["workers"][0]["task_id"]
+            tid1 = sw_done["workers"][1]["task_id"]
+            rev = self.client.post(
+                "/api/swarm/review",
+                json={"swarm_id": sw_id, "task_id": tid0, "verdict": "needs_revision", "feedback": "Add docstring", "auto_respawn": True},
+            )
+            self.assertEqual(rev.status_code, 200)
+            self.assertTrue(rev.json()["respawned"])
+            self.runtime.swarm_orchestrator.join_swarm(sw_id, timeout=5.0)
+
+            self.client.post("/api/swarm/review", json={"swarm_id": sw_id, "task_id": tid0, "verdict": "approved"})
+            self.client.post("/api/swarm/review", json={"swarm_id": sw_id, "task_id": tid1, "verdict": "approved"})
+            sw_fin = self.client.get(f"/api/swarm/runs/{sw_id}").json()["swarm"]
+            self.assertEqual(sw_fin["status"], "completed")
+
+            # Stop swarm via REST endpoint
+            r_stop = self.client.post(f"/api/swarm/stop/{sw_id}")
+            self.assertEqual(r_stop.status_code, 200)
+            self.assertEqual(r_stop.json()["status"], "cancelled")
+
+            # MCP tool #16 orchestrate_swarm list
+            mcp_sw = self.client.post(
+                "/mcp",
+                headers={"Accept": "application/json, text/event-stream", "Content-Type": "application/json"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 16,
+                    "method": "tools/call",
+                    "params": {"name": "orchestrate_swarm", "arguments": {"action": "list", "limit": 5}},
+                },
+            )
+            self.assertEqual(mcp_sw.status_code, 200)
+            mcp_payload = json.loads(mcp_sw.json()["result"]["content"][0]["text"])
+            self.assertTrue(mcp_payload["ok"])
+            self.assertTrue(any(s["swarm_id"] == sw_id for s in mcp_payload["swarms"]))
 
 
 if __name__ == "__main__":

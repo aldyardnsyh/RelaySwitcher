@@ -33,7 +33,7 @@ from agy_dispatcher import AgyBridgeManager
 EXPECTED_VERSION = "5.0.0"
 EXPECTED_ROLE_SUBSET = {"crawler", "researcher", "analyst", "fact-checker", "planner", "communicator"}
 EXPECTED_ROLE_COUNT_MIN = 19
-EXPECTED_TOOL_COUNT = 15
+EXPECTED_TOOL_COUNT = 16
 
 _NO_PROXY_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -363,6 +363,17 @@ def phase_verify(port: int) -> None:
     upd = _http_json(f"{base}/api/update/check", timeout=10.0)
     assert "current_version" in upd and "update_available" in upd and "source" in upd, (
         f"Unexpected /api/update/check payload: {upd}"
+    )
+    deps = _http_json(f"{base}/api/deps/status", timeout=8.0)
+    assert deps.get("ok") is True and "cloudflared" in deps and "opencode" in deps and "antigravity" in deps, (
+        f"Unexpected /api/deps/status payload: {deps}"
+    )
+    swarms = _http_json(f"{base}/api/swarm/runs", timeout=5.0)
+    assert swarms.get("ok") is True and isinstance(swarms.get("swarms"), list), (
+        f"Unexpected /api/swarm/runs payload: {swarms}"
+    )
+    assert st["app"].get("publisher") == "PogungSoftwareHouseTeam (PSHT)", (
+        f"Missing PSHT publisher metadata: {st['app']}"
     )
     diag = _http_json(f"{base}/api/tunnel/diagnose", method="POST", timeout=15.0)
     assert "binary_found" in diag and "dns_status" in diag and "recommended_action" in diag, (
