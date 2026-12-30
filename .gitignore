@@ -1,0 +1,46 @@
+# Runtime database and local state (never commit)
+hub.db
+hub.db-wal
+hub.db-shm
+hub.db-journal
+config.json
+bridge_state.json
+obsidian_vault/
+
+# Logs, PIDs, and local shortcuts
+logs/
+*.log
+*.pid
+*.lnk
+*.bak
+
+# Environment and secrets
+.env
+.env.*
+*.pem
+*.key
+
+# Python virtual environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Build and packaging outputs
+dist/
+build/
+*.spec
+*.zip
+*.tar.gz
+
+# OS and editor artifacts
+Thumbs.db
+Desktop.ini
+.DS_Store
+.vscode/
+.idea/
