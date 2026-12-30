@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `MINOR`: Backward-compatible new features, executors, or installer enhancements.
 - `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
+## [1.1.0] - 2026-12-30
+
+### Added
+- **Automatic Background Update Checking**: Checks GitHub Releases non-blockingly on app startup (~3s after launch), on network reconnect (tunnel online or browser `online` event with 60s anti-flap retry guard), and periodically every 6 hours (`update_checker.py`, `check_if_needed()`, `GET /api/update/check?trigger=online`).
+- **Dismissible Update Banner & Live Notifications**: Non-intrusive top banner (`#update-banner`) appears only when a newer release exists (remembering dismissals per version in `sessionStorage`), updated live over WS/SSE `update_status` events.
+- **System Tray Update Shortcut**: Added `Cek Pembaruan...` menu item in the Windows System Tray opening Settings directly.
+
 ## [1.0.0] - 2026-12-30
 
 Initial public open-source release of **RelaySwitcher** by **PogungSoftwareHouseTeam (PSHT)**.
