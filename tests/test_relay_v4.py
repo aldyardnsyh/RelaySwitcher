@@ -377,7 +377,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
 
         self.runtime.agy_capabilities._cli_runner = _fake_cli
         self.app = hub_core.build_app(self.runtime)
-        self.client = TestClient(self.app, client=("127.0.0.1", 50000))
+        self.client = TestClient(self.app, base_url="http://127.0.0.1:8765", client=("127.0.0.1", 50000))
         self.client.__enter__()
 
     def tearDown(self):
@@ -669,7 +669,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         # state_payload exposes v5.0 RelaySwitcher name/version and tunnel health fields
         st = self.client.get("/api/state").json()
         self.assertEqual(st["app"]["name"], "RelaySwitcher")
-        self.assertEqual(st["app"]["version"], "1.3.0")
+        self.assertEqual(st["app"]["version"], "1.3.1")
         self.assertIn("dns_ready", st["tunnel"])
         self.assertIn("dns_status", st["tunnel"])
         self.assertIn("diagnostics", st["tunnel"])
@@ -831,7 +831,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertEqual(mcp_r.status_code, 200)
             payload_text = mcp_r.json()["result"]["content"][0]["text"]
             rs = json.loads(payload_text)
-            self.assertEqual(rs["version"], "1.3.0")
+            self.assertEqual(rs["version"], "1.3.1")
             self.assertIn("tunnel_health", rs)
             self.assertIn("opencode_sessions", rs)
             self.assertIn("gemini_quota", rs)
@@ -1482,6 +1482,67 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             # Named tunnel mode never attaches fallback providers
             mgr.start(port=8765, named_tunnel_token="tok", named_tunnel_hostname="mcp.example.com", provider="auto")
             self.assertEqual(mgr._provider_queue, ["cloudflare_named"])
+
+    def test_v131_tunnel_gateway_isolation_and_host_hardening(self):
+        from starlette.testclient import TestClient
+        from starlette.websockets import WebSocketDisconnect
+
+        # 1. Layer 2: Even on direct dashboard port, foreign Host header (e.g. Pinggy/DNS rebinding)
+        # MUST be blocked even when X-Forwarded-For / CF-Connecting-IP are absent.
+        r_host_dash = self.client.get("/api/state", headers={"Host": "abc-1-2-3-4.free.pinggy.net"})
+        self.assertEqual(r_host_dash.status_code, 403)
+
+        r_host_mcp = self.client.post(
+            "/mcp",
+            headers={
+                "Host": "abc-1-2-3-4.free.pinggy.net",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        self.assertEqual(r_host_mcp.status_code, 401)
+
+        # 2. Layer 1: Dedicated UntrustedTunnelGatewayASGI MUST block /, /api/*, /ws/board,
+        # and unauthenticated /mcp EVEN IF attacker spoofs Host: 127.0.0.1:8765 with ZERO proxy headers.
+        gw_app = hub_core.UntrustedTunnelGatewayASGI(self.app)
+        gw = TestClient(gw_app, base_url="http://127.0.0.1:8766", client=("127.0.0.1", 50001))
+        self.assertEqual(gw.get("/", headers={"Host": "127.0.0.1:8765"}).status_code, 403)
+        self.assertEqual(gw.get("/api/state", headers={"Host": "127.0.0.1:8765"}).status_code, 403)
+        self.assertEqual(gw.post("/api/settings", json={"theme": "dark"}, headers={"Host": "127.0.0.1:8765"}).status_code, 403)
+
+        r_no_tok = gw.post(
+            "/mcp",
+            headers={"Host": "127.0.0.1:8765", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        self.assertEqual(r_no_tok.status_code, 401)
+
+        # Valid Bearer auth on tunnel gateway succeeds
+        tok = self.runtime.auth_token
+        r_bearer = gw.post(
+            "/mcp",
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            },
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        )
+        self.assertEqual(r_bearer.status_code, 200)
+        self.assertTrue(len(r_bearer.json()["result"]["tools"]) >= 16)
+
+        # Read-only public icon remains accessible for Gemini connector badge
+        self.assertIn(gw.get("/icon.png").status_code, (200, 404))
+
+        # WebSocket on tunnel gateway MUST be closed unconditionally
+        with self.assertRaises(WebSocketDisconnect):
+            with gw.websocket_connect("/ws/board", headers={"Host": "127.0.0.1:8765"}):
+                pass
+
+        # 3. allocate_tunnel_port picks a distinct loopback port
+        tp = self.runtime.allocate_tunnel_port()
+        self.assertNotEqual(tp, self.runtime.port)
 
 
 if __name__ == "__main__":

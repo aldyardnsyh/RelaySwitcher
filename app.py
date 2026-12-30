@@ -8,6 +8,7 @@ to `relay-app.log` so `pythonw.exe` never fails silently.
 
 from __future__ import annotations
 
+import asyncio
 import atexit
 import ctypes
 import json
@@ -27,7 +28,15 @@ import webview
 
 from assets.generate_icons import generate_all_assets, render_relay_image
 from cloudflared_manager import CloudflaredManager
-from hub_core import APP_DIR, ASSETS_DIR, DATA_DIR, HubRuntime, build_app, load_config
+from hub_core import (
+    APP_DIR,
+    ASSETS_DIR,
+    DATA_DIR,
+    HubRuntime,
+    UntrustedTunnelGatewayASGI,
+    build_app,
+    load_config,
+)
 
 WINDOW_TITLE = "RelaySwitcher"
 LOG_PATH = DATA_DIR / "relay-app.log"
@@ -416,6 +425,7 @@ class RelayDesktopApp:
         self._quitting = False
         self._first_hide_notified = False
         self._uvicorn_server: uvicorn.Server | None = None
+        self._tunnel_uvicorn_server: uvicorn.Server | None = None
         self._icon_handles: list[int] = []
         self._icon_applied = False
         self._show_lock = threading.Lock()
@@ -468,6 +478,7 @@ class RelayDesktopApp:
 
     def _start_backend_thread(self) -> None:
         asgi_app = build_app(self.runtime)
+        tunnel_port = self.runtime.allocate_tunnel_port()
         uv_cfg = uvicorn.Config(
             asgi_app,
             host="127.0.0.1",
@@ -476,12 +487,31 @@ class RelayDesktopApp:
             use_colors=False,
             log_config=None,
         )
+        uv_tunnel_cfg = uvicorn.Config(
+            UntrustedTunnelGatewayASGI(asgi_app),
+            host="127.0.0.1",
+            port=tunnel_port,
+            lifespan="off",
+            log_level="warning",
+            use_colors=False,
+            log_config=None,
+        )
         self._uvicorn_server = uvicorn.Server(uv_cfg)
+        self._tunnel_uvicorn_server = uvicorn.Server(uv_tunnel_cfg)
+        self._tunnel_uvicorn_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
 
         def _serve() -> None:
             try:
                 assert self._uvicorn_server is not None
-                self._uvicorn_server.run()
+                assert self._tunnel_uvicorn_server is not None
+
+                async def _serve_both() -> None:
+                    await asyncio.gather(
+                        self._uvicorn_server.serve(),
+                        self._tunnel_uvicorn_server.serve(),
+                    )
+
+                asyncio.run(_serve_both())
             except Exception:
                 logger.exception("Uvicorn backend thread crashed")
 
@@ -591,6 +621,8 @@ class RelayDesktopApp:
             logger.exception("Error stopping tunnel")
         if self._uvicorn_server is not None:
             self._uvicorn_server.should_exit = True
+        if self._tunnel_uvicorn_server is not None:
+            self._tunnel_uvicorn_server.should_exit = True
         if self.tray_icon is not None:
             try:
                 self.tray_icon.stop()
@@ -675,6 +707,7 @@ class RelayDesktopApp:
                 self.runtime.port,
                 SERVER_WAIT_TIMEOUT,
             )
+        _wait_for_server(self.runtime.tunnel_port, timeout=SERVER_WAIT_TIMEOUT)
 
         self._start_tray_thread()
         # Connect Cloudflare Tunnel asynchronously so the desktop window appears immediately
@@ -708,12 +741,27 @@ def main() -> None:
     _configure_logging()
     try:
         if "--headless" in sys.argv:
-            # Optional headless run for automated verification without opening a window
+            # Optional headless run with the same isolated tunnel gateway port
             rt = HubRuntime()
+            tunnel_port = rt.allocate_tunnel_port()
+            asgi_app = build_app(rt)
             atexit.register(rt.tunnel.stop)
-            rt.start_tunnel()
+            uv_main = uvicorn.Server(uvicorn.Config(asgi_app, host="127.0.0.1", port=rt.port, log_level="info"))
+            uv_tun = uvicorn.Server(
+                uvicorn.Config(
+                    UntrustedTunnelGatewayASGI(asgi_app),
+                    host="127.0.0.1",
+                    port=tunnel_port,
+                    lifespan="off",
+                    log_level="warning",
+                )
+            )
+            uv_tun.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+            threading.Timer(1.0, rt.start_tunnel).start()
             try:
-                uvicorn.run(build_app(rt), host="127.0.0.1", port=rt.port, log_level="info")
+                async def _serve_headless() -> None:
+                    await asyncio.gather(uv_main.serve(), uv_tun.serve())
+                asyncio.run(_serve_headless())
             finally:
                 rt.tunnel.stop()
             return

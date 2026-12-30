@@ -21,7 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 FORBIDDEN_PATH_RE = re.compile(
     r"(^|/)(docs/research/|scratch/|obsidian_vault/|hub\.db.*|config\.json|bridge_state\.json|"
-    r"relay_tunnel_ed25519.*|"
+    r"relay_tunnel_ed25519.*|tunnel_known_hosts.*|"
     r"\.env(\..*)?|.*\.local\..*|.*\.log|.*\.pid|.*\.lnk|.*\.pfx|.*\.pem|.*\.key|"
     r".*\.exe|.*\.msi|.*\.zip|.*\.dll)$",
     re.IGNORECASE,

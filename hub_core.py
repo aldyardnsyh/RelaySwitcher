@@ -80,7 +80,7 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.3.1"
 APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
 APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
@@ -2878,6 +2878,7 @@ class HubRuntime:
         self.on_show_window = on_show_window
         self.started_at = _now()
         self._started_monotonic = time.monotonic()
+        self._tunnel_port: int | None = None
         self.probe_last: dict | None = None
         self.quota_guard_last: dict | None = None
         self.agy_bridge = _make_agy_bridge(DATA_DIR)
@@ -2922,6 +2923,34 @@ class HubRuntime:
         return int(self.config.get("port", 8765))
 
     @property
+    def tunnel_port(self) -> int:
+        """Isolated loopback port for untrusted tunnel ingress (never exposes dashboard/API)."""
+        if self._tunnel_port is not None:
+            return self._tunnel_port
+        return self.port
+
+    def allocate_tunnel_port(self) -> int:
+        """Pick an available loopback port strictly separate from the local dashboard port."""
+        if self._tunnel_port is not None:
+            return self._tunnel_port
+        import socket as _sock
+
+        for candidate in (self.port + 1, self.port + 11, 0):
+            s = _sock.socket(_sock.AF_INET, _sock.SOCK_STREAM)
+            try:
+                s.bind(("127.0.0.1", candidate))
+                chosen = int(s.getsockname()[1])
+                if chosen != self.port:
+                    self._tunnel_port = chosen
+                    return chosen
+            except OSError:
+                continue
+            finally:
+                s.close()
+        self._tunnel_port = self.port + 1
+        return self._tunnel_port
+
+    @property
     def auth_token(self) -> str:
         return str(self.config.get("auth_token", "")).strip()
 
@@ -2943,7 +2972,7 @@ class HubRuntime:
     def start_tunnel(self) -> None:
         self.probe_last = None
         self.tunnel.start(
-            port=self.port,
+            port=self.tunnel_port,
             named_tunnel_token=str(self.config.get("named_tunnel_token", "")),
             named_tunnel_hostname=str(self.config.get("named_tunnel_hostname", "")),
             provider=str(self.config.get("tunnel_provider", "auto")),
@@ -3073,13 +3102,65 @@ MCP_CORS_ALLOW_HEADERS = (
 MCP_CORS_EXPOSE_HEADERS = "Mcp-Session-Id, Mcp-Protocol-Version"
 
 
-def _is_direct_localhost(request: Request) -> bool:
+_PROXY_FORWARD_HEADERS: tuple[str, ...] = (
+    "cf-connecting-ip",
+    "cf-ray",
+    "x-forwarded-for",
+    "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-real-ip",
+    "forwarded",
+    "via",
+    "true-client-ip",
+    "x-pinggy-client-ip",
+    "x-original-host",
+)
+
+
+def _extract_host_header_hostname(raw_host: str) -> str:
+    host = str(raw_host or "").strip().lower()
+    if not host:
+        return ""
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end > 0 else host
+    return host.split(":", 1)[0]
+
+
+def _is_direct_localhost(request: Request | WebSocket) -> bool:
+    # Layer 1 (unforgeable): traffic from the dedicated tunnel-only listener is ALWAYS untrusted.
+    if request.scope.get("relay_untrusted_tunnel"):
+        return False
     client_host = request.client.host if request.client else ""
-    has_forwarded = any(
-        hdr in request.headers
-        for hdr in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip", "forwarded")
-    )
-    return client_host in ("127.0.0.1", "::1") and not has_forwarded
+    if client_host not in ("127.0.0.1", "::1"):
+        return False
+    if any(hdr in request.headers for hdr in _PROXY_FORWARD_HEADERS):
+        return False
+    # Layer 2 (defense in depth): require loopback Host header (blocks proxy pass-through & DNS rebinding).
+    host_name = _extract_host_header_hostname(request.headers.get("host", ""))
+    if host_name and host_name not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    return True
+
+
+class UntrustedTunnelGatewayASGI:
+    """Dedicated ASGI wrapper for the isolated tunnel-ingress loopback port.
+
+    Marks every HTTP/WebSocket scope as untrusted remote traffic at the socket layer,
+    making it impossible for any tunnel provider (Cloudflare, Pinggy, localhost.run, etc.)
+    to bypass localhost checks or reach dashboard/API/WS routes even if proxy headers are omitted.
+    """
+
+    def __init__(self, inner_app: Any) -> None:
+        self._inner = inner_app
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") in ("http", "websocket"):
+            tagged = dict(scope)
+            tagged["relay_untrusted_tunnel"] = True
+            await self._inner(tagged, receive, send)
+            return
+        await self._inner(scope, receive, send)
 
 
 def _mcp_cors_headers(request: Request, is_preflight: bool = False) -> dict[str, str]:
@@ -3363,7 +3444,7 @@ def build_app(runtime: HubRuntime) -> object:
         return JSONResponse({"ok": True, "state": runtime.state_payload()})
 
     async def api_tunnel_diagnose(_: Request):
-        diag = await asyncio.to_thread(runtime.tunnel.diagnose, runtime.port)
+        diag = await asyncio.to_thread(runtime.tunnel.diagnose, runtime.tunnel_port)
         return JSONResponse(diag)
 
     async def api_opencode_sessions(request: Request):
@@ -4421,12 +4502,7 @@ def build_app(runtime: HubRuntime) -> object:
         return JSONResponse({"ok": True})
 
     async def ws_board(websocket: WebSocket):
-        client_host = websocket.client.host if websocket.client else ""
-        has_forwarded = any(
-            hdr in websocket.headers
-            for hdr in ("cf-connecting-ip", "x-forwarded-for", "x-real-ip", "forwarded")
-        )
-        if client_host not in ("127.0.0.1", "::1") or has_forwarded:
+        if not _is_direct_localhost(websocket):
             await websocket.close(code=1008)
             return
         origin = websocket.headers.get("origin", "").strip()

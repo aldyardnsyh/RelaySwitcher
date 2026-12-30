@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `MINOR`: Backward-compatible new features, executors, or installer enhancements.
 - `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
+## [1.3.1] - 2026-12-31
+
+### Security
+- **Socket-Level Tunnel Ingress Isolation (`UntrustedTunnelGatewayASGI`)**: Separated untrusted tunnel traffic onto its own dedicated loopback listener port (`runtime.allocate_tunnel_port()`, separate from local dashboard `:8765`). Every request arriving through any tunnel provider (Cloudflare, Pinggy, localhost.run) is unconditionally tagged `relay_untrusted_tunnel=True` at the socket layer, making it impossible to access `/`, `/api/*`, `/ws/board`, or unauthenticated `/mcp` regardless of `Host` or missing `X-Forwarded-For` headers.
+- **Strict `Host` & Extended Proxy-Header Validation on Localhost**: Hardened `_is_direct_localhost()` and `/ws/board` to enforce loopback `Host` header validation (blocking reverse-proxy pass-through and DNS rebinding) and reject extended forwarding headers (`cf-ray`, `x-forwarded-host`, `x-forwarded-proto`, `via`, `true-client-ip`, `x-pinggy-client-ip`, `x-original-host`).
+- **SSH Host Key Verification (TOFU)**: Replaced `StrictHostKeyChecking=no` + `UserKnownHostsFile=NUL` with `StrictHostKeyChecking=accept-new` + isolated `DATA_DIR/tunnel_known_hosts` to protect SSH tunnels against MITM key substitution.
+
 ## [1.3.0] - 2026-12-30
 
 ### Added

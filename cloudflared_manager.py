@@ -1325,11 +1325,15 @@ class CloudflaredManager:
             self._set_state("error", error=msg, url="", error_category="binary_missing")
             return
 
-        null_known = "NUL" if sys.platform == "win32" else "/dev/null"
+        known_hosts_path = Path(self._data_dir).resolve() / "tunnel_known_hosts"
+        try:
+            known_hosts_path.parent.mkdir(parents=True, exist_ok=True)
+        except Exception:
+            pass
         base_ssh = [
             ssh_bin,
-            "-o", "StrictHostKeyChecking=no",
-            "-o", f"UserKnownHostsFile={null_known}",
+            "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"UserKnownHostsFile={known_hosts_path}",
             "-o", "BatchMode=yes",
             "-o", "ExitOnForwardFailure=yes",
             "-o", "ServerAliveInterval=30",

@@ -24,6 +24,7 @@ logs/
 *.key
 *.pfx
 relay_tunnel_ed25519*
+tunnel_known_hosts*
 
 # Python virtual environments and caches
 .venv/
