@@ -2,36 +2,26 @@
 
 All notable changes to RelaySwitcher are documented in this file.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (`MAJOR.MINOR.PATCH`):
+- `MAJOR`: Breaking changes to MCP contracts, configuration schemas, or storage compatibility.
+- `MINOR`: Backward-compatible new features, executors, or installer enhancements.
+- `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
-## [5.0.0] - 2026-12-30
+## [1.0.0] - 2026-12-30
+
+Initial public open-source release of **RelaySwitcher** by **PogungSoftwareHouseTeam (PSHT)**.
 
 ### Added
-- Publisher and Windows PE metadata for **PogungSoftwareHouseTeam (PSHT)** (`packaging/version_info.py`, `RelaySwitcher.spec`, `RelaySwitcher.iss`, `LICENSE`, `pyproject.toml`), with optional Authenticode signing support (`INNO_SIGNTOOL_CMD` / `#ifdef SignToolCmd`).
-- Zero-CLI bundled `cloudflared.exe` build pipeline (`THIRD_PARTY_NOTICES.md`, `packaging/build_installer.py`, `.github/workflows/release.yml`) staging official Cloudflare `cloudflared` (Apache-2.0) into gitignored `build/vendor/bin/cloudflared.exe` for both the Windows installer and portable zip.
-- Dependency Manager (`dependency_manager.py`, `GET /api/deps/status`, `POST /api/deps/install-cloudflared`, `POST /api/deps/configure-opencode`) with strict `bundled > managed > system` `cloudflared` lookup priority, pinned HTTPS official downloader with PE/`--version` checks, and non-destructive OpenCode MCP config merging with `.bak` backups.
-- Cross-executor Swarm & Sub-Agent orchestration (`swarm_orchestrator.py`, MCP tool #16 `orchestrate_swarm`, `/api/swarm/*`) with file-ownership conflict rejection, bounded parallel OpenCode sub-agents with benchmark-ranked free-tier 429 failover, AGY/Gemini dispatch, `review_worker` auto-respawn, and `stop_swarm`.
-- Dependency Readiness card (`Koneksi`), Swarm & Sub-Agent Monitor (`OpenCode`), and PSHT publisher/copyright display (`Pengaturan` + sidebar footer).
-- Open-source repository foundation: MIT License, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue/PR templates, and GitHub Actions CI/Release workflows.
-- Windows installer packaging pipeline (`packaging/RelaySwitcher.spec`, `packaging/RelaySwitcher.iss`, `packaging/build_installer.py`) producing per-user `RelaySwitcher-Setup-<version>-win64.exe` (zero admin UAC), portable `.zip`, and `SHA256SUMS.txt` on `v*.*.*` tags via `windows-latest`.
-- Read-only GitHub Releases update checker (`update_checker.py`, `GET /api/update/check`) with strict `api.github.com` HTTPS host pinning, semver comparison, 3600s cache, zero telemetry, and Settings UI card.
-- Benchmark-first free-tier OpenCode model discovery and ranking (`is_free_model`, `rank_free_models`, `BENCHMARK_REGISTRY`, `opencode_free_only` config) prioritizing verified coding/reasoning benchmarks over raw context window size, with explicit `verified`, `partial`, and `unverified` (stealth) status badges, cooldown tracking, and live refresh.
-- Honest two-window Gemini Web/Desktop quota tracker (`gemini_quota.py`, `GET/POST /api/gemini/quota`) matching Gemini's `Penggunaan saat ini` and `Batas mingguan` percentage-used windows with independent reset countdowns, separated from live Antigravity CLI Gemini bucket usage, with explicit `manual`, `event_429`, and `agy_shared` sources and no browser cookie scraping.
-- Frozen-mode `APP_DIR` vs `DATA_DIR` (`%LOCALAPPDATA%\RelaySwitcher\data`) path separation in `hub_core.py` so PyInstaller builds preserve user data across upgrades.
-- Research documentation comparing desktop app stacks (Tauri v2 vs Wails vs Go+Rust hybrid vs Python), Gemini quota visibility, and benchmark-backed OpenCode free-model ranking (`docs/research/`).
+- **Multi-Executor Satu Jiwa Core**: Local-first Python + Starlette MCP Streamable HTTP server (`127.0.0.1:8765/mcp`) with native `pywebview` window, `pystray` system tray, SQLite WAL Kanban store (`kanban_store.py`), shared context envelopes (`context_envelope.py`), workspace filesystem sandbox (`workspace_fs.py`), 32-role registry (`roles_registry.py`), and 270-skill local catalog (`skill_catalog.py`).
+- **Cross-Executor Swarm Orchestration**: MCP tool #16 `orchestrate_swarm` and `SwarmOrchestrator` (`swarm_orchestrator.py`, `/api/swarm/*`) supporting file-ownership conflict rejection, bounded parallel OpenCode specialist sub-agents with benchmark-ranked free-tier 429 failover, Antigravity/Gemini dispatch, `review_worker` auto-respawn, and `stop_swarm`.
+- **Benchmark-Backed Free OpenCode Model Ranking**: Live discovery via `opencode` CLI (`opencode_dispatcher.py`), strict free-tier filtering (`opencode_free_only`), published reasoning/coding benchmark prioritization (`BENCHMARK_REGISTRY`) with explicit `verified`, `partial`, and `unverified` (stealth) status badges, cooldown tracking, and live session logs.
+- **AGY Live + Honest Two-Window Gemini Quota Tracker**: Side-by-side live Antigravity CLI model quota (`agy_capabilities.py`) and consumer Gemini Web/Desktop percentage-used tracker (`gemini_quota.py`, `Penggunaan saat ini` + `Batas mingguan` windows with independent reset countdowns, no cookie scraping).
+- **Zero-CLI Bundled Windows Installer & Dependency Manager**: Reproducible PyInstaller + Inno Setup 6 pipeline (`packaging/`) embedding **PogungSoftwareHouseTeam (PSHT)** PE `VSVersionInfo` metadata, optional Authenticode signing (`INNO_SIGNTOOL_CMD`), and official bundled Cloudflare `cloudflared.exe` (Apache-2.0, `THIRD_PARTY_NOTICES.md`) for both `.exe` installer and portable `.zip`. Includes `DependencyManager` (`dependency_manager.py`, `/api/deps/*`) with `bundled > managed > system` priority, strict HTTPS downloader, and non-destructive OpenCode MCP config merging with `.bak` backups.
+- **GitHub Releases Update Checker**: Read-only HTTPS checker (`update_checker.py`, `GET /api/update/check`) pinned to `api.github.com` with semver comparison, 3600s cache, zero telemetry, and Settings UI card.
+- **Fluid Light/Dark Desktop UI**: Self-hosted fonts (`Plus Jakarta Sans`, `IBM Plex Mono`), full-page Project & Board directory, Dependency Readiness card (`Koneksi`), Swarm & Sub-Agent Monitor (`OpenCode`), OpenCode free-model ranking view, two-window Gemini tracker, and PSHT publisher attribution.
+- **Open-Source Foundation & CI/CD**: MIT License, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, `THIRD_PARTY_NOTICES.md`, issue/PR templates, GitHub Actions CI verification, tag-based Windows release workflow, and architecture/quota/model research docs (`docs/research/`).
 
-### Changed
-- Rebranded application, MCP server title, and desktop UI to **RelaySwitcher** while keeping the MCP server key `gemini-agy-hub` for backward compatibility with existing configs.
-- Aligned the `Salin Log` header action cleanly inside the communication and tunnel log view.
-
-### Fixed
-- Guarded `stop_session(task_id)` in OpenCode dispatcher against boolean task IDs.
-
-## [4.2.0] - Prior Architecture Baseline
-
-Summary of capabilities carried into RelaySwitcher v5.0.0:
-- Local-first Python + Starlette MCP Streamable HTTP server (`127.0.0.1:8765/mcp`) with `pywebview` native window and `pystray` system tray.
-- SQLite WAL Kanban store (`kanban_store.py`) with context envelopes (`context_envelope.py`) for multi-executor task continuity across Gemini, Antigravity Desktop, and OpenCode.
-- Hardened Cloudflare Quick Tunnel manager (`cloudflared_manager.py`) with lifecycle tracking and diagnostics.
-- Antigravity capability/quota inspection (`agy_capabilities.py`), dispatcher (`agy_dispatcher.py`), and workspace filesystem sandbox (`workspace_fs.py`).
-- Role registry (`roles_registry.py`), local skill catalog (`skill_catalog.py`), and fluid Light/Dark dashboard UI (`ui/`).
+### Security
+- Dashboard and management REST APIs strictly bind to `127.0.0.1` (`403` on remote headers); only Bearer-authenticated `/mcp` is exposed over the Cloudflare Quick Tunnel.
+- Strict prohibition against IP/WARP rotation, rate-limit evasion, and browser cookie scraping.
+- Frozen-mode `APP_DIR` vs `DATA_DIR` (`%LOCALAPPDATA%\RelaySwitcher\data`) separation keeps user databases, logs, and settings preserved across upgrades.
