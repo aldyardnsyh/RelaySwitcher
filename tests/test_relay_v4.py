@@ -669,7 +669,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         # state_payload exposes v5.0 RelaySwitcher name/version and tunnel health fields
         st = self.client.get("/api/state").json()
         self.assertEqual(st["app"]["name"], "RelaySwitcher")
-        self.assertEqual(st["app"]["version"], "1.4.0")
+        self.assertEqual(st["app"]["version"], "1.4.1")
         self.assertIn("dns_ready", st["tunnel"])
         self.assertIn("dns_status", st["tunnel"])
         self.assertIn("diagnostics", st["tunnel"])
@@ -831,7 +831,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertEqual(mcp_r.status_code, 200)
             payload_text = mcp_r.json()["result"]["content"][0]["text"]
             rs = json.loads(payload_text)
-            self.assertEqual(rs["version"], "1.4.0")
+            self.assertEqual(rs["version"], "1.4.1")
             self.assertIn("tunnel_health", rs)
             self.assertIn("opencode_sessions", rs)
             self.assertIn("gemini_quota", rs)
@@ -1411,6 +1411,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         import unittest.mock as umock
 
         with umock.patch("hub_core.httpx.AsyncClient") as mock_client, \
+             umock.patch("hub_core._check_google_doh", return_value=(False, "NXDOMAIN")), \
              umock.patch("hub_core._check_authoritative_doh", return_value=(False, "NXDOMAIN")), \
              umock.patch("hub_core.asyncio.sleep", new=umock.AsyncMock()):
             mock_inst = umock.AsyncMock()
@@ -1590,6 +1591,39 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertTrue(st_ts["installed"])
             self.assertTrue(st_ts["running"])
             self.assertEqual(st_ts["url"], "https://my-win-pc.tail98ab.ts.net")
+
+    def test_v141_cloudflare_doh_first_no_local_poison(self):
+        import asyncio
+        import unittest.mock as umock
+        import cloudflared_manager as cfm
+
+        # Auto grace window must be >= 35s to cover Cloudflare's normal ~26s DNS publication
+        total_grace = cfm.DNS_INITIAL_DELAY_SECONDS + sum(cfm.DNS_VERIFY_DELAYS)
+        self.assertGreaterEqual(total_grace, 35.0)
+
+        # Quick Tunnel uses dns.google FIRST and never calls local OS DNS when DoH succeeds
+        with umock.patch("cloudflared_manager._check_google_doh", return_value=(True, "104.16.231.132")) as m_doh, \
+             umock.patch("cloudflared_manager._resolve_hostname_ipv4") as m_local:
+            ok, ips, err = cfm._probe_dns_non_poisoning("sample-host.trycloudflare.com", prefer_doh=True)
+            self.assertTrue(ok)
+            self.assertEqual(ips, ["104.16.231.132"])
+            self.assertEqual(err, "")
+            m_doh.assert_called_once()
+            m_local.assert_not_called()
+
+        # When local OS DNS hits stale NXDOMAIN cache while dns.google confirms global record,
+        # _probe_mcp_endpoint MUST report dns_local_cache (not dns_nxdomain)
+        with umock.patch("hub_core.httpx.AsyncClient") as mock_client, \
+             umock.patch("hub_core._check_google_doh", return_value=(True, "104.16.231.132")), \
+             umock.patch("hub_core.asyncio.sleep", new=umock.AsyncMock()):
+            mock_inst = umock.AsyncMock()
+            mock_inst.post.side_effect = OSError("[Errno 11001] getaddrinfo failed")
+            mock_client.return_value.__aenter__.return_value = mock_inst
+            probe_lc = asyncio.run(
+                hub_core._probe_mcp_endpoint("https://live-global.trycloudflare.com/mcp?token=abc")
+            )
+            self.assertFalse(probe_lc["ok"])
+            self.assertEqual(probe_lc.get("error_code"), "dns_local_cache")
 
 
 if __name__ == "__main__":

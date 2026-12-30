@@ -34,6 +34,7 @@ from cloudflared_manager import (
     VALID_TUNNEL_PROVIDERS,
     CloudflaredManager,
     _check_authoritative_doh,
+    _check_google_doh,
     compute_effective_tunnel_state,
     provider_display_label,
 )
@@ -80,7 +81,7 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
 APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
@@ -3378,24 +3379,34 @@ async def _probe_mcp_endpoint(
                         "status": 0,
                         "latency_ms": elapsed_ms,
                         "error_code": "dns_nxdomain",
-                        "error": "DNS Cloudflare NXDOMAIN (URL mati).",
+                        "error": "Antrean DNS Cloudflare belum terbit (NXDOMAIN).",
                     }
-                doh_ok, _doh_detail = await asyncio.to_thread(_check_authoritative_doh, host) if host else (None, "")
-                if doh_ok is False:
+                # Check Google DoH first (matches Gemini's resolver and catches local cache lag cleanly).
+                g_ok, _g_detail = await asyncio.to_thread(_check_google_doh, host) if host else (None, "")
+                if g_ok is True:
                     return {
                         "ok": False,
                         "status": 0,
                         "latency_ms": elapsed_ms,
-                        "error_code": "dns_nxdomain",
-                        "error": "DNS Cloudflare NXDOMAIN (URL mati).",
+                        "error_code": "dns_local_cache",
+                        "error": "DNS global aktif (Gemini bisa akses); cache lokal menyegarkan.",
                     }
+                doh_ok, _doh_detail = await asyncio.to_thread(_check_authoritative_doh, host) if host else (None, "")
                 if doh_ok is True:
                     return {
                         "ok": False,
                         "status": 0,
                         "latency_ms": elapsed_ms,
                         "error_code": "dns_local_cache",
-                        "error": "DNS lokal masih cache NXDOMAIN.",
+                        "error": "DNS global aktif (Gemini bisa akses); cache lokal menyegarkan.",
+                    }
+                if g_ok is False or doh_ok is False:
+                    return {
+                        "ok": False,
+                        "status": 0,
+                        "latency_ms": elapsed_ms,
+                        "error_code": "dns_nxdomain",
+                        "error": "Antrean DNS Cloudflare belum terbit (NXDOMAIN).",
                     }
                 return {
                     "ok": False,
@@ -4696,7 +4707,7 @@ def build_app(runtime: HubRuntime) -> object:
                     continue
                 if eff == "connected" and pub != last_probed_url:
                     last_probed_url = pub
-                    await asyncio.sleep(0.6)
+                    await asyncio.sleep(1.5)
                     urls = runtime.get_gemini_urls()
                     if not urls.get("with_token"):
                         continue

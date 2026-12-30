@@ -69,10 +69,15 @@ HEALTHY_UPTIME_RESET_SECONDS = 15.0
 CONNECT_TIMEOUT_SECONDS = 35.0
 AUTO_FAILOVER_CONNECT_TIMEOUT_SECONDS = 18.0
 
-# DNS verification timing: wait 4s before first lookup to avoid poisoning negative DNS cache (SOA TTL 60s)
-DNS_INITIAL_DELAY_SECONDS = 4.0
-DNS_VERIFY_DELAYS: tuple[float, ...] = (4.0, 5.0)
-DNS_BG_RECHECK_INTERVALS: tuple[float, ...] = (15.0, 20.0, 30.0, 30.0, 45.0, 60.0)
+# DNS verification timing for Cloudflare Quick Tunnel (cloudflared#1835):
+# - Wait 8s before first DoH check, then check at 18s, 28s, 38s (covers normal ~26s publication).
+# - In explicit cloudflare mode, poll patiently via dns.google DoH for ~10 min without poisoning local DNS.
+DNS_INITIAL_DELAY_SECONDS = 8.0
+DNS_VERIFY_DELAYS: tuple[float, ...] = (10.0, 10.0, 10.0)
+DNS_BG_RECHECK_INTERVALS: tuple[float, ...] = (
+    15.0, 15.0, 20.0, 20.0, 25.0, 30.0, 30.0, 30.0,
+    45.0, 45.0, 60.0, 60.0, 60.0, 60.0, 60.0, 60.0,
+)
 
 # Loopback-only diagnostic DNS probe targets
 DIAG_DNS_HOSTS: tuple[str, ...] = (
@@ -526,8 +531,8 @@ def _recommended_action_for_category(category: str) -> str:
         "binary_missing": "Install cloudflared lewat: winget install Cloudflare.cloudflared lalu klik Restart Tunnel.",
         "auth_config": "Periksa kembali Cloudflare Tunnel Token dan hostname di menu Pengaturan.",
         "rate_limit": "Tunggu jeda rate limit selesai (jangan klik Restart berulang), atau gunakan Named Tunnel agar URL stabil.",
-        "dns": "Periksa koneksi internet, DNS lokal, atau Cloudflare WARP; Quick Tunnel juga bisa mengalami delay propagasi DNS 15-60 detik.",
-        "dns_nxdomain": "Hostname Quick Tunnel tidak ditemukan di DNS Cloudflare (NXDOMAIN). Tunggu sebentar lalu klik Restart Tunnel, atau gunakan Named Tunnel untuk URL stabil.",
+        "dns": "Antrean DNS Cloudflare sedang propagasi (25 dtk - 5 mnt saat jam sibuk). JANGAN klik Restart Tunnel karena akan mereset antrean ke 0; biarkan berjalan atau pilih Tailscale Funnel / Pinggy.",
+        "dns_nxdomain": "Antrean DNS Quick Tunnel Cloudflare tidak terbit setelah beberapa menit (NXDOMAIN). Klik Restart Tunnel sekali, atau gunakan Tailscale Funnel / Named Tunnel agar 0 antrean.",
         "timeout": "Relay otomatis mencoba fallback HTTP/2 dan QUIC. Jika masih gagal, periksa firewall/VPN aktif.",
         "network": "Periksa koneksi internet, firewall outbound TCP/UDP 7844 dan 443, serta status VPN/WARP.",
         "origin": "Pastikan server lokal Relay berjalan dan port mendengarkan di 127.0.0.1.",
@@ -640,6 +645,26 @@ def _check_authoritative_doh(hostname: str) -> tuple[bool | None, str]:
         return (None, f"DOH_STATUS_{status}")
     except Exception as exc:
         return (None, str(exc)[:80])
+
+
+def _probe_dns_non_poisoning(hostname: str, *, prefer_doh: bool = False) -> tuple[bool, list[str], str]:
+    """Resolve tunnel hostname without poisoning local Windows/WARP negative DNS cache.
+
+    When ``prefer_doh`` is True (e.g. ``*.trycloudflare.com``), queries ``dns.google``
+    (matching Google Gemini's resolver) first so early NXDOMAIN responses never enter
+    the local OS/WARP negative cache (SOA TTL 60s). Falls back to local OS DNS only
+    if DoH is unreachable (e.g. offline/air-gapped environments).
+    """
+    host = _extract_hostname(hostname)
+    if not host:
+        return (False, [], "empty_hostname")
+    if prefer_doh:
+        g_ok, g_detail = _check_google_doh(host)
+        if g_ok is True:
+            return (True, [g_detail], "")
+        if g_ok is False:
+            return (False, [], g_detail or "NXDOMAIN")
+    return _resolve_hostname_ipv4(host)
 
 
 def compute_effective_tunnel_state(state: str, dns_ready: bool, dns_status: str) -> str:
@@ -1923,8 +1948,9 @@ class CloudflaredManager:
         generation: int,
         dns_cancel: threading.Event,
     ) -> None:
-        """Verify DNS propagation before/during connected reporting without churning Quick Tunnel URLs."""
+        """Verify DNS propagation via non-poisoning DoH (for trycloudflare.com) before reporting ready."""
         host = _extract_hostname(target_url)
+        is_quick_cf = host.endswith(".trycloudflare.com")
         with self._lock:
             if self._stop_requested or self._generation != generation:
                 return
@@ -1932,17 +1958,19 @@ class CloudflaredManager:
             self._dns_status = "propagating"
             self._dns_ready = False
             self._dns_error = ""
+        # Surface honest dns_pending immediately while Cloudflare's queue publishes the record.
+        self._set_state("connected", error="", url=target_url, error_category="")
 
-        # Short initial delay prevents hitting authoritative NXDOMAIN negative cache too early.
+        # Give Cloudflare a clean head start before the first DoH check (zero local DNS poisoning).
         if dns_cancel.wait(DNS_INITIAL_DELAY_SECONDS):
             return
 
         resolved = False
         last_err = ""
-        for idx, wait_next in enumerate((*DNS_VERIFY_DELAYS, 0.0)):
+        for _idx, wait_next in enumerate((*DNS_VERIFY_DELAYS, 0.0)):
             if dns_cancel.is_set():
                 return
-            ok, ips, err = _resolve_hostname_ipv4(host)
+            ok, ips, err = _probe_dns_non_poisoning(host, prefer_doh=is_quick_cf)
             checked_at = datetime.now().isoformat(timespec="seconds")
             with self._lock:
                 if self._stop_requested or self._generation != generation:
@@ -1958,55 +1986,59 @@ class CloudflaredManager:
                     last_err = err
                     self._dns_error = err
             if resolved:
-                self._log("info", f"DNS terverifikasi untuk {host} ({ips[0]}).")
+                src_note = "dns.google" if is_quick_cf else "DNS"
+                self._log("info", f"DNS terverifikasi ({src_note}) untuk {host} ({ips[0]}).")
                 self._set_state("connected", error="", url=target_url, error_category="")
                 return
             if wait_next > 0 and dns_cancel.wait(wait_next):
                 return
 
-        # Still unresolved after grace window: in Auto mode with a fallback provider available,
-        # check authoritative DNS and fail over immediately instead of stranding the user on NXDOMAIN.
+        # Still unresolved after ~38s grace window: in Auto mode with a fallback provider available,
+        # fail over cleanly so the user is not stuck waiting minutes during Cloudflare peak hours.
         with self._lock:
             if self._stop_requested or self._generation != generation:
                 return
             can_failover = self._has_next_provider_locked() and self._active_provider == "cloudflare"
         if can_failover:
-            doh_ok, doh_detail = _check_authoritative_doh(host)
             reason = (
-                "DNS Cloudflare NXDOMAIN"
-                if (doh_ok is False and doh_detail == "NXDOMAIN")
-                else f"DNS belum propagasi ({last_err or doh_detail})"
+                "antrean DNS Cloudflare >38 dtk (NXDOMAIN)"
+                if last_err == "NXDOMAIN"
+                else f"DNS belum propagasi >38 dtk ({last_err})"
             )
             if self._failover_to_next_provider(generation, reason):
                 return
 
-        # Single-provider or last provider: do NOT kill the registered tunnel (avoids 429 churn).
-        # Report honest dns_pending / dns_error state until DNS propagates.
+        # Explicit Cloudflare / last provider: NEVER kill or restart (would reset DNS queue to 0).
+        # Stay in calm amber dns_pending and poll dns.google patiently up to ~10 minutes.
         with self._lock:
             if self._stop_requested or self._generation != generation:
                 return
             self._dns_ready = False
             self._dns_status = "pending"
-            self._dns_error = last_err or "DNS belum teresolusi"
+            self._dns_error = (
+                "Antrean DNS Cloudflare masih berlangsung (jangan klik Restart agar antrean tidak reset)."
+                if is_quick_cf
+                else (last_err or "DNS belum teresolusi")
+            )
             metrics_url = self._metrics_url
         _, conns = _query_loopback_metrics_ready(metrics_url)
         if conns:
             with self._lock:
                 self._ready_connections = conns
         warn_msg = (
-            f"Tunnel terdaftar, tetapi DNS {host} belum propagasi di resolver lokal ({last_err}). "
-            "Relay akan mengecek ulang di latar belakang."
+            f"Tunnel terdaftar, tetapi antrean DNS {host} di Cloudflare masih menunggu ({last_err}). "
+            "JANGAN klik Restart Tunnel; Relay terus mengecek lewat dns.google tanpa meracuni cache lokal."
+            if is_quick_cf
+            else f"Tunnel terdaftar, tetapi DNS {host} belum propagasi ({last_err}). Mengecek ulang di latar belakang."
         )
         self._log("info", warn_msg)
-        self._set_state("connected", error="", url=target_url, error_category="")
+        self._emit_effective_state()
 
-        # Low-frequency background re-checks until DNS propagates or authoritative NXDOMAIN persists.
-        verify_started = time.monotonic()
-        nxdomain_logged = False
+        # Patient non-poisoning DoH background re-checks (up to ~10 min for Cloudflare Quick peak hours).
         for delay in DNS_BG_RECHECK_INTERVALS:
             if dns_cancel.wait(delay):
                 return
-            ok, ips, err = _resolve_hostname_ipv4(host)
+            ok, ips, err = _probe_dns_non_poisoning(host, prefer_doh=is_quick_cf)
             checked_at = datetime.now().isoformat(timespec="seconds")
             with self._lock:
                 if self._stop_requested or self._generation != generation:
@@ -2017,48 +2049,26 @@ class CloudflaredManager:
                     self._dns_status = "ready"
                     self._dns_error = ""
                     self._pending_url = ""
-                    self._log("info", f"DNS akhirnya teresolusi untuk {host} ({ips[0]}).")
+                    src_note = "dns.google" if is_quick_cf else "DNS"
+                    self._log("info", f"DNS akhirnya terbit ({src_note}) untuk {host} ({ips[0]}).")
                     self._emit_effective_state()
                     return
-                self._dns_error = err
+                self._dns_error = (
+                    "Antrean DNS Cloudflare masih menunggu (jangan restart)..."
+                    if is_quick_cf
+                    else err
+                )
 
-            elapsed = time.monotonic() - verify_started
-            if elapsed >= 30.0:
-                doh_ok, doh_detail = _check_authoritative_doh(host)
-                with self._lock:
-                    if self._stop_requested or self._generation != generation:
-                        return
-                    if doh_ok is False and doh_detail == "NXDOMAIN":
-                        self._dns_status = "nxdomain"
-                        self._dns_error = "Hostname belum ada di DNS Cloudflare (NXDOMAIN)."
-                        should_log = not nxdomain_logged
-                        nxdomain_logged = True
-                    elif doh_ok is True:
-                        self._dns_status = "pending"
-                        self._dns_error = f"DNS global aktif ({doh_detail}), resolver lokal masih cache NXDOMAIN."
-                        should_log = False
-                    else:
-                        should_log = False
-                if doh_ok is False and doh_detail == "NXDOMAIN" and should_log:
-                    self._log(
-                        "error",
-                        f"DNS Cloudflare mengembalikan NXDOMAIN untuk {host} setelah {int(elapsed)} dtk. "
-                        "URL belum dapat diakses Gemini. Klik Restart Tunnel atau gunakan Named Tunnel.",
-                    )
-                self._emit_effective_state()
-
+        # Only after exhausting the full ~10 minute patient window, flag dns_error.
         with self._lock:
             if self._stop_requested or self._generation != generation or self._dns_ready:
                 return
-            if self._dns_status != "nxdomain":
-                self._dns_status = "nxdomain"
-                if not self._dns_error:
-                    self._dns_error = "DNS tunnel belum teresolusi setelah beberapa menit."
-                self._log(
-                    "error",
-                    f"DNS {host} belum teresolusi setelah pemeriksaan latar belakang. "
-                    "Klik Restart Tunnel atau gunakan Named Tunnel untuk URL stabil.",
-                )
+            self._dns_status = "nxdomain"
+            self._dns_error = "Antrean DNS Cloudflare tidak terbit setelah ~10 menit (NXDOMAIN)."
+            self._log(
+                "error",
+                f"DNS {host} tidak terbit setelah ~10 menit. Klik Restart Tunnel atau pilih Tailscale Funnel / Pinggy.",
+            )
         self._emit_effective_state()
 
     def _schedule_retry(

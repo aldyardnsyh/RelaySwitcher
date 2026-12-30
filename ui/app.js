@@ -2875,9 +2875,11 @@ function renderProbeTelemetry(probe, effTunnelState) {
   } else if (localOk) {
     const localMs = typeof probe.local.latency_ms === "number" ? `${probe.local.latency_ms} ms` : "Lokal OK";
     const errText = probe.remote?.error || "Tunnel HTTPS belum merespons";
-    const isNx = probe.remote?.error_code === "dns_nxdomain";
+    const errCode = probe.remote?.error_code || "";
+    const isNx = errCode === "dns_nxdomain";
+    const isLocalCache = errCode === "dns_local_cache";
     valueEl.textContent = localMs;
-    chipEl.textContent = isNx ? "DNS NXDOMAIN" : "HTTPS gagal";
+    chipEl.textContent = isLocalCache ? "DNS global OK" : isNx ? "DNS NXDOMAIN" : "HTTPS gagal";
     chipEl.dataset.tone = isNx ? "err" : "warn";
     subEl.textContent = errText;
     subEl.title = errText;
@@ -2986,7 +2988,10 @@ function renderState(data) {
     tunnelVal.textContent = "Propagasi DNS";
     protoChip.textContent = "Menunggu";
     protoChip.dataset.tone = "warn";
-    tunnelSub.textContent = `${modeLabel} · ${protocolLabel}`;
+    tunnelSub.textContent =
+      data.tunnel.active_provider === "cloudflare"
+        ? "Antrean DNS · jangan restart"
+        : `${modeLabel} · ${protocolLabel}`;
   } else if (tState === "dns_error") {
     tunnelVal.textContent = "DNS Gagal";
     protoChip.textContent = "NXDOMAIN";

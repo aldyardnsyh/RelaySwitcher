@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `MINOR`: Backward-compatible new features, executors, or installer enhancements.
 - `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
+## [1.4.1] - 2026-12-31
+
+### Fixed
+- **Non-Poisoning `dns.google` DoH Polling for Cloudflare Quick Tunnels**: Stopped querying the local Windows/WARP DNS resolver before `*.trycloudflare.com` records publish (preventing 60-second negative NXDOMAIN cache poisoning). Polling now checks `dns.google` DoH first (matching Google Gemini's resolver).
+- **Wider Auto-Failover Grace Window & Patient Cloudflare Mode**: Extended `auto` mode's Cloudflare Quick propagation window from `13s` to `38s` (`8s + 10s + 10s + 10s`) so normal ~26s publications stay on Cloudflare (no 60-minute limit) instead of prematurely switching to Pinggy. Explicit `cloudflare` mode now polls patiently up to ~10 minutes without restarting or resetting the Cloudflare DNS queue.
+- **Honest Local Cache Lag Classification**: `POST /api/probe` now checks `dns.google` first when local `getaddrinfo` fails and reports `dns_local_cache` (`DNS global OK`) instead of falsely claiming `NXDOMAIN`.
+
 ## [1.4.0] - 2026-12-31
 
 ### Added
