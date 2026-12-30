@@ -2672,6 +2672,8 @@ function connectBoardWebSocket() {
         const msg = JSON.parse(ev.data);
         if (msg && msg.type === "board_changed") {
           scheduleBoardRefresh();
+        } else if (msg && msg.type === "tunnel_status") {
+          refreshState();
         } else if (msg && msg.type === "update_status" && msg.update_status) {
           renderAppUpdateStatus(msg.update_status);
         }
@@ -2811,16 +2813,46 @@ function applyTheme(theme) {
   $("#theme-label").textContent = safe === "dark" ? "Mode Terang" : "Mode Gelap";
 }
 
-function renderProbeTelemetry(probe) {
+function deriveEffectiveTunnelState(tunnel) {
+  if (!tunnel) return "stopped";
+  if (tunnel.effective_state) return tunnel.effective_state;
+  const raw = tunnel.state || "stopped";
+  if (raw !== "connected") return raw;
+  if (tunnel.dns_ready || tunnel.dns_status === "ready") return "connected";
+  if (tunnel.dns_status === "nxdomain" || tunnel.dns_status === "error") return "dns_error";
+  return "dns_pending";
+}
+
+function renderProbeTelemetry(probe, effTunnelState) {
   const valueEl = $("#metric-probe-value");
   const chipEl = $("#metric-probe-chip");
   const subEl = $("#metric-probe-sub");
 
   if (!probe || (!probe.local && !probe.remote)) {
+    if (effTunnelState === "dns_pending") {
+      valueEl.textContent = "Menunggu";
+      chipEl.textContent = "DNS";
+      chipEl.dataset.tone = "warn";
+      subEl.textContent = "DNS tunnel sedang propagasi";
+      subEl.title = subEl.textContent;
+      subEl.dataset.tone = "warn";
+      return;
+    }
+    if (effTunnelState === "dns_error") {
+      valueEl.textContent = "DNS gagal";
+      chipEl.textContent = "NXDOMAIN";
+      chipEl.dataset.tone = "err";
+      subEl.textContent = "Hostname belum ada di DNS";
+      subEl.title = "Hostname Cloudflare belum teresolusi (NXDOMAIN). Klik Restart Tunnel.";
+      subEl.dataset.tone = "err";
+      return;
+    }
     valueEl.textContent = "Belum diuji";
     chipEl.textContent = "Siap uji";
     chipEl.dataset.tone = "";
     subEl.textContent = "Klik Tes Koneksi di atas";
+    subEl.title = subEl.textContent;
+    subEl.dataset.tone = "";
     return;
   }
 
@@ -2835,17 +2867,26 @@ function renderProbeTelemetry(probe) {
     chipEl.textContent = tools;
     chipEl.dataset.tone = "ok";
     subEl.textContent = testedAt ? `Lokal & HTTPS OK (${testedAt})` : "Lokal & HTTPS OK";
+    subEl.title = subEl.textContent;
+    subEl.dataset.tone = "";
   } else if (localOk) {
     const localMs = typeof probe.local.latency_ms === "number" ? `${probe.local.latency_ms} ms` : "Lokal OK";
+    const errText = probe.remote?.error || "Tunnel HTTPS belum merespons";
+    const isNx = probe.remote?.error_code === "dns_nxdomain";
     valueEl.textContent = localMs;
-    chipEl.textContent = "HTTPS gagal";
-    chipEl.dataset.tone = "warn";
-    subEl.textContent = probe.remote?.error || "Tunnel HTTPS belum merespons";
+    chipEl.textContent = isNx ? "DNS NXDOMAIN" : "HTTPS gagal";
+    chipEl.dataset.tone = isNx ? "err" : "warn";
+    subEl.textContent = errText;
+    subEl.title = errText;
+    subEl.dataset.tone = isNx ? "err" : "warn";
   } else {
+    const errText = probe.local?.error || "Server lokal tidak merespons";
     valueEl.textContent = "Gagal";
     chipEl.textContent = "Error";
     chipEl.dataset.tone = "err";
-    subEl.textContent = probe.local?.error || "Server lokal tidak merespons";
+    subEl.textContent = errText;
+    subEl.title = errText;
+    subEl.dataset.tone = "err";
   }
 }
 
@@ -2897,14 +2938,17 @@ function renderState(data) {
     $("#metric-uptime-sub").textContent = "127.0.0.1";
   }
 
-  // Sidebar live status
-  const tState = data.tunnel.state;
+  // Sidebar live status (single truthful state accounting for DNS readiness)
+  const rawTunnelState = data.tunnel.state;
+  const tState = deriveEffectiveTunnelState(data.tunnel);
   const protocolLabel = formatProtocol(data.tunnel.protocol);
   const dot = $("#header-dot");
   dot.dataset.state = tState;
 
   const statusTextMap = {
     connected: "Terhubung (HTTPS)",
+    dns_pending: "Propagasi DNS...",
+    dns_error: "DNS belum siap",
     connecting: "Menghubungkan...",
     error: "Tunnel bermasalah",
     stopped: "Hanya lokal",
@@ -2922,6 +2966,16 @@ function renderState(data) {
     protoChip.textContent = protocolLabel;
     protoChip.dataset.tone = "ok";
     tunnelSub.textContent = modeLabel;
+  } else if (tState === "dns_pending") {
+    tunnelVal.textContent = "Propagasi DNS";
+    protoChip.textContent = "Menunggu";
+    protoChip.dataset.tone = "warn";
+    tunnelSub.textContent = `${modeLabel} · ${protocolLabel}`;
+  } else if (tState === "dns_error") {
+    tunnelVal.textContent = "DNS Gagal";
+    protoChip.textContent = "NXDOMAIN";
+    protoChip.dataset.tone = "err";
+    tunnelSub.textContent = "Restart atau Named Tunnel";
   } else if (tState === "connecting") {
     tunnelVal.textContent = "Menghubungkan";
     protoChip.textContent = protocolLabel;
@@ -2948,17 +3002,21 @@ function renderState(data) {
   agyChip.textContent = agyInstalled ? (bridgeConnected ? "Bridge OK" : "Siap") : "Perlu pasang";
   agyChip.dataset.tone = agyInstalled ? "ok" : "warn";
 
-  // Telemetry Tile 4: Last Probe
-  if (data.probe_last) {
-    state.localProbeResult = data.probe_last;
-  }
-  renderProbeTelemetry(data.probe_last || state.localProbeResult);
+  // Telemetry Tile 4: Last Probe (sync null on tunnel restart/stop so stale errors vanish)
+  state.localProbeResult = data.probe_last || null;
+  renderProbeTelemetry(state.localProbeResult, tState);
 
   // Band 2: Visual Connection Architecture Strip
   $("#arch-node-gemini").dataset.state = tState;
   $("#arch-link-remote").dataset.state = tState;
   $("#arch-remote-label").textContent =
-    tState === "stopped" ? "Tunnel nonaktif" : `HTTPS (${protocolLabel})`;
+    tState === "stopped"
+      ? "Tunnel nonaktif"
+      : tState === "dns_pending"
+        ? "Propagasi DNS"
+        : tState === "dns_error"
+          ? "DNS NXDOMAIN"
+          : `HTTPS (${protocolLabel})`;
 
   const agyFlowState = agyInstalled ? "connected" : "connecting";
   $("#arch-link-local").dataset.state = agyFlowState;
@@ -2976,10 +3034,15 @@ function renderState(data) {
       : "Belum dipasang ke Antigravity";
   }
 
-  // Error banner
+  // Error banner (also surface clear notice for DNS NXDOMAIN)
   const errBanner = $("#tunnel-error-banner");
   if (tState === "error" && data.tunnel.error) {
     $("#tunnel-error-text").textContent = data.tunnel.error;
+    errBanner.hidden = false;
+  } else if (tState === "dns_error") {
+    $("#tunnel-error-text").textContent =
+      data.tunnel.diagnostics?.recommended_action ||
+      "Hostname Quick Tunnel belum terdaftar di DNS Cloudflare (NXDOMAIN). URL ini belum bisa diakses Gemini. Klik Restart Tunnel atau gunakan Named Tunnel.";
     errBanner.hidden = false;
   } else {
     errBanner.hidden = true;
@@ -2987,35 +3050,59 @@ function renderState(data) {
 
   // Band 3: Gemini focal panel
   const modeTag = $("#gemini-mode-tag");
-  modeTag.textContent = modeLabel;
-  modeTag.dataset.tone = tState === "connected" ? "ok" : tState === "error" ? "err" : "warn";
+  if (tState === "dns_pending") {
+    modeTag.textContent = `${modeLabel} · Propagasi DNS`;
+    modeTag.dataset.tone = "warn";
+  } else if (tState === "dns_error") {
+    modeTag.textContent = `${modeLabel} · DNS Belum Siap`;
+    modeTag.dataset.tone = "err";
+  } else {
+    modeTag.textContent = modeLabel;
+    modeTag.dataset.tone = tState === "connected" ? "ok" : tState === "error" ? "err" : "warn";
+  }
 
   const fullUrl = data.endpoints.gemini_url_with_token;
   const skeleton = $("#gemini-url-skeleton");
   const urlBox = $("#gemini-url-box");
   const copyBtn = $("#btn-copy-gemini");
+  const copyLbl = $("#btn-copy-gemini-label");
   const urlEl = $("#gemini-url-value");
 
   if (fullUrl) {
     skeleton.hidden = true;
     urlBox.hidden = false;
     urlEl.textContent = fullUrl;
-    urlEl.title = fullUrl;
+    urlEl.title =
+      tState === "dns_error"
+        ? `${fullUrl} (DNS belum ada di Cloudflare / NXDOMAIN)`
+        : tState === "dns_pending"
+          ? `${fullUrl} (menunggu propagasi DNS)`
+          : fullUrl;
     copyBtn.disabled = false;
-  } else if (tState === "connecting") {
+    if (copyLbl) {
+      copyLbl.textContent =
+        tState === "dns_error"
+          ? "Salin (DNS belum siap)"
+          : tState === "dns_pending"
+            ? "Salin (tunggu DNS)"
+            : "Salin URL Gemini";
+    }
+  } else if (rawTunnelState === "connecting") {
     skeleton.hidden = false;
     urlBox.hidden = true;
     copyBtn.disabled = true;
+    if (copyLbl) copyLbl.textContent = "Salin URL Gemini";
   } else {
     skeleton.hidden = true;
     urlBox.hidden = false;
     const msg =
-      tState === "error"
+      rawTunnelState === "error"
         ? "Tunnel gagal dimulai. Klik Restart Tunnel di kanan atas."
         : "Tunnel nonaktif. Mulai kembali di menu Log Koneksi atau klik Restart Tunnel.";
     urlEl.textContent = msg;
     urlEl.title = msg;
     copyBtn.disabled = true;
+    if (copyLbl) copyLbl.textContent = "Salin URL Gemini";
   }
 
   $("#gemini-base-url").value = data.endpoints.gemini_base_url || "";
@@ -3072,8 +3159,16 @@ function renderState(data) {
 
   // Logs protocol badge
   const logProtoTag = $("#logs-protocol-tag");
-  logProtoTag.textContent = `${protocolLabel} (${tState === "connected" ? "Aktif" : tState})`;
-  logProtoTag.dataset.tone = tState === "connected" ? "ok" : tState === "error" ? "err" : "warn";
+  const logLabelMap = {
+    connected: "Aktif",
+    dns_pending: "Propagasi DNS",
+    dns_error: "DNS NXDOMAIN",
+    connecting: "Menghubungkan",
+    error: "Error",
+    stopped: "Nonaktif",
+  };
+  logProtoTag.textContent = `${protocolLabel} (${logLabelMap[tState] || tState})`;
+  logProtoTag.dataset.tone = tState === "connected" ? "ok" : (tState === "error" || tState === "dns_error") ? "err" : "warn";
 
   // Settings: global executor, quota guard & model routing
   const execSel = $("#settings-executor");

@@ -297,10 +297,12 @@ body {
 .status-dot[data-state="connected"] {
   background: var(--ok-line);
 }
-.status-dot[data-state="connecting"] {
+.status-dot[data-state="connecting"],
+.status-dot[data-state="dns_pending"] {
   background: var(--warn-line);
 }
-.status-dot[data-state="error"] {
+.status-dot[data-state="error"],
+.status-dot[data-state="dns_error"] {
   background: var(--err-line);
 }
 .status-dot[data-state="stopped"] {
@@ -501,6 +503,14 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
+.metric-sub[data-tone="warn"] {
+  color: var(--warn);
+}
+
+.metric-sub[data-tone="err"] {
+  color: var(--err);
+}
+
 /* Compact Functional Chip */
 .chip {
   font-size: 0.68rem;
@@ -614,8 +624,13 @@ body {
   border-color: var(--border-strong);
 }
 
-.arch-node[data-state="error"] {
+.arch-node[data-state="error"],
+.arch-node[data-state="dns_error"] {
   border-color: var(--err-line);
+}
+
+.arch-node[data-state="dns_pending"] {
+  border-color: var(--warn-line);
 }
 
 .arch-icon-box {
@@ -637,7 +652,14 @@ body {
   background: var(--accent-soft-bg);
 }
 
-.arch-node[data-state="error"] .arch-icon-box {
+.arch-node[data-state="dns_pending"] .arch-icon-box {
+  color: var(--warn);
+  border-color: var(--warn-line);
+  background: var(--warn-bg);
+}
+
+.arch-node[data-state="error"] .arch-icon-box,
+.arch-node[data-state="dns_error"] .arch-icon-box {
   color: var(--err);
   border-color: var(--err-line);
   background: var(--err-bg);
@@ -713,7 +735,12 @@ body {
   color: var(--ok);
 }
 
-.arch-link[data-state="error"] .arch-link-label {
+.arch-link[data-state="dns_pending"] .arch-link-label {
+  color: var(--warn);
+}
+
+.arch-link[data-state="error"] .arch-link-label,
+.arch-link[data-state="dns_error"] .arch-link-label {
   color: var(--err);
 }
 
@@ -768,23 +795,32 @@ body {
 }
 
 .arch-link[data-state="connecting"] .arch-line-out,
-.arch-link[data-state="connecting"] .arch-head-out {
+.arch-link[data-state="connecting"] .arch-head-out,
+.arch-link[data-state="dns_pending"] .arch-line-out,
+.arch-link[data-state="dns_pending"] .arch-head-out {
   stroke: var(--warn-line);
 }
 
-.arch-link[data-state="connecting"] .arch-line-out {
+.arch-link[data-state="connecting"] .arch-line-out,
+.arch-link[data-state="dns_pending"] .arch-line-out {
   stroke-dasharray: 4 3;
 }
 
 .arch-link[data-state="error"] .arch-line-out,
 .arch-link[data-state="error"] .arch-head-out,
 .arch-link[data-state="error"] .arch-line-in,
-.arch-link[data-state="error"] .arch-head-in {
+.arch-link[data-state="error"] .arch-head-in,
+.arch-link[data-state="dns_error"] .arch-line-out,
+.arch-link[data-state="dns_error"] .arch-head-out,
+.arch-link[data-state="dns_error"] .arch-line-in,
+.arch-link[data-state="dns_error"] .arch-head-in {
   stroke: var(--err-line);
 }
 
 .arch-link[data-state="error"] .arch-line-out,
-.arch-link[data-state="error"] .arch-line-in {
+.arch-link[data-state="error"] .arch-line-in,
+.arch-link[data-state="dns_error"] .arch-line-out,
+.arch-link[data-state="dns_error"] .arch-line-in {
   stroke-dasharray: 3 3;
 }
 

@@ -378,6 +378,7 @@ def _recommended_action_for_category(category: str) -> str:
         "auth_config": "Periksa kembali Cloudflare Tunnel Token dan hostname di menu Pengaturan.",
         "rate_limit": "Tunggu jeda rate limit selesai (jangan klik Restart berulang), atau gunakan Named Tunnel agar URL stabil.",
         "dns": "Periksa koneksi internet, DNS lokal, atau Cloudflare WARP; Quick Tunnel juga bisa mengalami delay propagasi DNS 15-60 detik.",
+        "dns_nxdomain": "Hostname Quick Tunnel tidak ditemukan di DNS Cloudflare (NXDOMAIN). Tunggu sebentar lalu klik Restart Tunnel, atau gunakan Named Tunnel untuk URL stabil.",
         "timeout": "Relay otomatis mencoba fallback HTTP/2 dan QUIC. Jika masih gagal, periksa firewall/VPN aktif.",
         "network": "Periksa koneksi internet, firewall outbound TCP/UDP 7844 dan 443, serta status VPN/WARP.",
         "origin": "Pastikan server lokal Relay berjalan dan port mendengarkan di 127.0.0.1.",
@@ -438,6 +439,48 @@ def _resolve_hostname_ipv4(hostname: str) -> tuple[bool, list[str], str]:
         return (False, [], "no_ipv4_records")
     except OSError as exc:
         return (False, [], str(exc))
+
+
+def _check_authoritative_doh(hostname: str) -> tuple[bool | None, str]:
+    """Query Cloudflare DoH (read-only) to distinguish local DNS cache lag from true NXDOMAIN.
+
+    Returns ``(True, ip)`` when A record exists globally, ``(False, "NXDOMAIN")`` when
+    authoritative DNS explicitly returns Status 3, or ``(None, reason)`` if offline/unreachable.
+    """
+    host = _extract_hostname(hostname)
+    if not host:
+        return (None, "empty_hostname")
+    url = f"https://cloudflare-dns.com/dns-query?name={host}&type=A"
+    req = urllib.request.Request(url, headers={"accept": "application/dns-json"})
+    try:
+        with urllib.request.urlopen(req, timeout=3.0) as resp:
+            data = json.loads(resp.read(8192).decode("utf-8", errors="replace"))
+        status = int(data.get("Status", -1))
+        if status == 3:
+            return (False, "NXDOMAIN")
+        answers = data.get("Answer") or []
+        ips = [str(a.get("data")) for a in answers if int(a.get("type", 0)) == 1 and a.get("data")]
+        if status == 0 and ips:
+            return (True, ips[0])
+        if status == 0:
+            return (False, "NO_A_RECORD")
+        return (None, f"DOH_STATUS_{status}")
+    except Exception as exc:
+        return (None, str(exc)[:80])
+
+
+def compute_effective_tunnel_state(state: str, dns_ready: bool, dns_status: str) -> str:
+    """Return single truthful tunnel reachability state for UI, tray, and API consumers.
+
+    Values: ``stopped | connecting | dns_pending | dns_error | connected | error``.
+    """
+    if state != "connected":
+        return state or "stopped"
+    if dns_ready or dns_status == "ready":
+        return "connected"
+    if dns_status in ("nxdomain", "error"):
+        return "dns_error"
+    return "dns_pending"
 
 
 def _query_loopback_metrics_ready(metrics_url: str) -> tuple[bool | None, int]:
@@ -585,6 +628,19 @@ class CloudflaredManager:
         self._dns_checked_at: str = ""
         self._cached_version: str = ""
         self._timeout_triggered_gen: int = -1
+        self._last_emitted_effective: str = "stopped"
+
+    def _emit_effective_state(self, force: bool = False) -> None:
+        with self._lock:
+            eff = compute_effective_tunnel_state(self._state, self._dns_ready, self._dns_status)
+            changed = force or (eff != self._last_emitted_effective)
+            if changed:
+                self._last_emitted_effective = eff
+        if changed and self._on_state_change:
+            try:
+                self._on_state_change(eff)
+            except Exception:
+                pass
 
     def refresh_binary(self) -> tuple[str | None, str]:
         """Re-scan cloudflared binary location (e.g. after 1-click download) and clear cached version."""
@@ -612,11 +668,8 @@ class CloudflaredManager:
         url: str | None = None,
         error_category: str | None = None,
     ) -> None:
-        changed = False
         with self._lock:
-            if self._state != state:
-                self._state = state
-                changed = True
+            self._state = state
             self._error = error
             if error_category is not None:
                 self._error_category = error_category
@@ -624,11 +677,7 @@ class CloudflaredManager:
                 self._error_category = ""
             if url is not None:
                 self._public_url = url
-        if changed and self._on_state_change:
-            try:
-                self._on_state_change(state)
-            except Exception:
-                pass
+        self._emit_effective_state()
 
     def _cancel_retry_timer_locked(self) -> None:
         if self._retry_timer is not None:
@@ -722,10 +771,14 @@ class CloudflaredManager:
             if self._started_monotonic is not None and self._state in ("connecting", "connected"):
                 uptime = max(0, int(time.monotonic() - self._started_monotonic))
             recommended = _recommended_action_for_category(self._error_category)
-            if not recommended and self._state == "connected" and not self._dns_ready and self._dns_status == "pending":
+            eff_state = compute_effective_tunnel_state(self._state, self._dns_ready, self._dns_status)
+            if not recommended and eff_state == "dns_error":
+                recommended = _recommended_action_for_category("dns_nxdomain")
+            elif not recommended and eff_state == "dns_pending":
                 recommended = _recommended_action_for_category("dns")
             return {
                 "state": self._state,
+                "effective_state": eff_state,
                 "public_url": self._public_url,
                 "pending_url": self._pending_url,
                 "error": self._error,
@@ -748,6 +801,7 @@ class CloudflaredManager:
                     "pid": pid,
                     "uptime_seconds": uptime,
                     "registered": self._registered,
+                    "effective_state": eff_state,
                     "dns_ready": self._dns_ready,
                     "dns_status": self._dns_status,
                     "error_category": self._error_category,
@@ -1128,7 +1182,9 @@ class CloudflaredManager:
         self._log("info", warn_msg)
         self._set_state("connected", error="", url=target_url, error_category="")
 
-        # Low-frequency background re-checks until DNS propagates.
+        # Low-frequency background re-checks until DNS propagates or authoritative NXDOMAIN persists.
+        verify_started = time.monotonic()
+        nxdomain_logged = False
         for delay in DNS_BG_RECHECK_INTERVALS:
             if dns_cancel.wait(delay):
                 return
@@ -1144,8 +1200,48 @@ class CloudflaredManager:
                     self._dns_error = ""
                     self._pending_url = ""
                     self._log("info", f"DNS akhirnya teresolusi untuk {host} ({ips[0]}).")
+                    self._emit_effective_state()
                     return
                 self._dns_error = err
+
+            elapsed = time.monotonic() - verify_started
+            if elapsed >= 30.0:
+                doh_ok, doh_detail = _check_authoritative_doh(host)
+                with self._lock:
+                    if self._stop_requested or self._generation != generation:
+                        return
+                    if doh_ok is False and doh_detail == "NXDOMAIN":
+                        self._dns_status = "nxdomain"
+                        self._dns_error = "Hostname belum ada di DNS Cloudflare (NXDOMAIN)."
+                        should_log = not nxdomain_logged
+                        nxdomain_logged = True
+                    elif doh_ok is True:
+                        self._dns_status = "pending"
+                        self._dns_error = f"DNS global aktif ({doh_detail}), resolver lokal masih cache NXDOMAIN."
+                        should_log = False
+                    else:
+                        should_log = False
+                if doh_ok is False and doh_detail == "NXDOMAIN" and should_log:
+                    self._log(
+                        "error",
+                        f"DNS Cloudflare mengembalikan NXDOMAIN untuk {host} setelah {int(elapsed)} dtk. "
+                        "URL belum dapat diakses Gemini. Klik Restart Tunnel atau gunakan Named Tunnel.",
+                    )
+                self._emit_effective_state()
+
+        with self._lock:
+            if self._stop_requested or self._generation != generation or self._dns_ready:
+                return
+            if self._dns_status != "nxdomain":
+                self._dns_status = "nxdomain"
+                if not self._dns_error:
+                    self._dns_error = "DNS tunnel belum teresolusi setelah beberapa menit."
+                self._log(
+                    "error",
+                    f"DNS {host} belum teresolusi setelah pemeriksaan latar belakang. "
+                    "Klik Restart Tunnel atau gunakan Named Tunnel untuk URL stabil.",
+                )
+        self._emit_effective_state()
 
     def _schedule_retry(
         self,

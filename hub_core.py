@@ -30,7 +30,11 @@ from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from agy_capabilities import AgyCapabilityService
-from cloudflared_manager import CloudflaredManager
+from cloudflared_manager import (
+    CloudflaredManager,
+    _check_authoritative_doh,
+    compute_effective_tunnel_state,
+)
 from dependency_manager import DependencyManager
 from gemini_quota import GeminiQuotaTracker
 from swarm_orchestrator import SwarmOrchestrator
@@ -74,7 +78,7 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
 APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
@@ -2623,6 +2627,14 @@ def relay_status(refresh: bool = False) -> dict:
         t_snap = rt.tunnel.snapshot()
         tunnel_health = {
             "state": t_snap.get("state", "stopped"),
+            "effective_state": t_snap.get(
+                "effective_state",
+                compute_effective_tunnel_state(
+                    str(t_snap.get("state", "stopped")),
+                    bool(t_snap.get("dns_ready", False)),
+                    str(t_snap.get("dns_status", "idle")),
+                ),
+            ),
             "dns_ready": bool(t_snap.get("dns_ready", False)),
             "dns_status": t_snap.get("dns_status", "idle"),
             "error_category": t_snap.get("error_category", ""),
@@ -2635,7 +2647,7 @@ def relay_status(refresh: bool = False) -> dict:
         local_mcp_url = rt.local_mcp_url
     else:
         cfg = _effective_config()
-        tunnel_health = {"state": "unknown", "dns_ready": False, "dns_status": "idle"}
+        tunnel_health = {"state": "unknown", "effective_state": "unknown", "dns_ready": False, "dns_status": "idle"}
         local_mcp_url = f"http://127.0.0.1:{int(cfg.get('port', 8765))}/mcp"
     return {
         "ok": True,
@@ -2923,6 +2935,7 @@ class HubRuntime:
         }
 
     def start_tunnel(self) -> None:
+        self.probe_last = None
         self.tunnel.start(
             port=self.port,
             named_tunnel_token=str(self.config.get("named_tunnel_token", "")),
@@ -2981,6 +2994,14 @@ class HubRuntime:
             },
             "tunnel": {
                 "state": tunnel_snap["state"],
+                "effective_state": tunnel_snap.get(
+                    "effective_state",
+                    compute_effective_tunnel_state(
+                        str(tunnel_snap["state"]),
+                        bool(tunnel_snap.get("dns_ready", False)),
+                        str(tunnel_snap.get("dns_status", "idle")),
+                    ),
+                ),
                 "public_url": tunnel_snap["public_url"],
                 "pending_url": tunnel_snap.get("pending_url", ""),
                 "error": tunnel_snap["error"],
@@ -3185,7 +3206,11 @@ class RelaySecurityMiddleware(BaseHTTPMiddleware):
         return _apply_security_headers(_apply_cors_headers(response, _mcp_cors_headers(request)))
 
 
-async def _probe_mcp_endpoint(url: str, bearer: str | None = None) -> dict:
+async def _probe_mcp_endpoint(
+    url: str,
+    bearer: str | None = None,
+    tunnel_dns_status: str = "",
+) -> dict:
     headers = {
         "Accept": "application/json, text/event-stream",
         "Content-Type": "application/json",
@@ -3248,7 +3273,39 @@ async def _probe_mcp_endpoint(url: str, bearer: str | None = None) -> dict:
                 await asyncio.sleep(2.0)
                 continue
             if is_dns_err:
-                msg = "DNS tunnel baru sedang propagasi, coba klik Tes Koneksi lagi dalam beberapa detik."
+                host = urlparse(url).hostname or ""
+                if tunnel_dns_status == "nxdomain":
+                    return {
+                        "ok": False,
+                        "status": 0,
+                        "latency_ms": elapsed_ms,
+                        "error_code": "dns_nxdomain",
+                        "error": "DNS Cloudflare NXDOMAIN (URL mati).",
+                    }
+                doh_ok, _doh_detail = await asyncio.to_thread(_check_authoritative_doh, host) if host else (None, "")
+                if doh_ok is False:
+                    return {
+                        "ok": False,
+                        "status": 0,
+                        "latency_ms": elapsed_ms,
+                        "error_code": "dns_nxdomain",
+                        "error": "DNS Cloudflare NXDOMAIN (URL mati).",
+                    }
+                if doh_ok is True:
+                    return {
+                        "ok": False,
+                        "status": 0,
+                        "latency_ms": elapsed_ms,
+                        "error_code": "dns_local_cache",
+                        "error": "DNS lokal masih cache NXDOMAIN.",
+                    }
+                return {
+                    "ok": False,
+                    "status": 0,
+                    "latency_ms": elapsed_ms,
+                    "error_code": "dns_propagating",
+                    "error": "DNS tunnel masih propagasi.",
+                }
             return {"ok": False, "status": 0, "latency_ms": elapsed_ms, "error": msg}
 
     return {"ok": False, "status": 0, "latency_ms": 0, "error": "Probe gagal."}
@@ -3286,6 +3343,7 @@ def build_app(runtime: HubRuntime) -> object:
         return JSONResponse({"ok": True, "state": runtime.state_payload()})
 
     async def api_tunnel_stop(_: Request):
+        runtime.probe_last = None
         runtime.tunnel.stop()
         return JSONResponse({"ok": True, "state": runtime.state_payload()})
 
@@ -3512,13 +3570,23 @@ def build_app(runtime: HubRuntime) -> object:
     async def api_probe(request: Request):
         local_res = await _probe_mcp_endpoint(runtime.local_mcp_url)
         urls = runtime.get_gemini_urls()
+        t_snap = runtime.tunnel.snapshot()
+        t_dns_status = str(t_snap.get("dns_status", ""))
         auth_mode = request.query_params.get("auth_mode", "query").strip().lower()
         if urls["with_token"]:
             if auth_mode == "bearer":
-                remote_res = await _probe_mcp_endpoint(urls["base_url"], bearer=urls["bearer_token"])
+                remote_res = await _probe_mcp_endpoint(
+                    urls["base_url"],
+                    bearer=urls["bearer_token"],
+                    tunnel_dns_status=t_dns_status,
+                )
             elif auth_mode == "both":
-                query_res = await _probe_mcp_endpoint(urls["with_token"])
-                bearer_res = await _probe_mcp_endpoint(urls["base_url"], bearer=urls["bearer_token"])
+                query_res = await _probe_mcp_endpoint(urls["with_token"], tunnel_dns_status=t_dns_status)
+                bearer_res = await _probe_mcp_endpoint(
+                    urls["base_url"],
+                    bearer=urls["bearer_token"],
+                    tunnel_dns_status=t_dns_status,
+                )
                 remote_res = {
                     **query_res,
                     "ok": bool(query_res.get("ok") and bearer_res.get("ok")),
@@ -3529,9 +3597,13 @@ def build_app(runtime: HubRuntime) -> object:
                 elif not bearer_res.get("ok"):
                     remote_res["error"] = f"Bearer probe gagal: {bearer_res.get('error', '')}".strip()
             else:
-                remote_res = await _probe_mcp_endpoint(urls["with_token"])
+                remote_res = await _probe_mcp_endpoint(urls["with_token"], tunnel_dns_status=t_dns_status)
                 if remote_res.get("ok") and urls["base_url"] and urls["bearer_token"]:
-                    bearer_res = await _probe_mcp_endpoint(urls["base_url"], bearer=urls["bearer_token"])
+                    bearer_res = await _probe_mcp_endpoint(
+                        urls["base_url"],
+                        bearer=urls["bearer_token"],
+                        tunnel_dns_status=t_dns_status,
+                    )
                     remote_res["bearer_ok"] = bool(bearer_res.get("ok"))
         else:
             remote_res = {"ok": False, "status": 0, "latency_ms": 0, "error": "Tunnel belum terhubung."}

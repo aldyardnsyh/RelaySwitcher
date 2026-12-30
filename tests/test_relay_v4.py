@@ -669,7 +669,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         # state_payload exposes v5.0 RelaySwitcher name/version and tunnel health fields
         st = self.client.get("/api/state").json()
         self.assertEqual(st["app"]["name"], "RelaySwitcher")
-        self.assertEqual(st["app"]["version"], "1.2.0")
+        self.assertEqual(st["app"]["version"], "1.2.1")
         self.assertIn("dns_ready", st["tunnel"])
         self.assertIn("dns_status", st["tunnel"])
         self.assertIn("diagnostics", st["tunnel"])
@@ -831,7 +831,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertEqual(mcp_r.status_code, 200)
             payload_text = mcp_r.json()["result"]["content"][0]["text"]
             rs = json.loads(payload_text)
-            self.assertEqual(rs["version"], "1.2.0")
+            self.assertEqual(rs["version"], "1.2.1")
             self.assertIn("tunnel_health", rs)
             self.assertIn("opencode_sessions", rs)
             self.assertIn("gemini_quota", rs)
@@ -1370,6 +1370,62 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         with self.assertRaises(WebSocketDisconnect):
             with self.client.websocket_connect("/ws/board", headers={"Origin": "https://evil.example"}):
                 pass
+
+    def test_v121_tunnel_effective_state_and_probe_reset(self):
+        from cloudflared_manager import compute_effective_tunnel_state
+
+        # Single source of truth: green "connected" ONLY when DNS is verified ready
+        self.assertEqual(compute_effective_tunnel_state("connected", True, "ready"), "connected")
+        self.assertEqual(compute_effective_tunnel_state("connected", False, "pending"), "dns_pending")
+        self.assertEqual(compute_effective_tunnel_state("connected", False, "propagating"), "dns_pending")
+        self.assertEqual(compute_effective_tunnel_state("connected", False, "nxdomain"), "dns_error")
+        self.assertEqual(compute_effective_tunnel_state("connecting", False, "idle"), "connecting")
+        self.assertEqual(compute_effective_tunnel_state("error", False, "idle"), "error")
+        self.assertEqual(compute_effective_tunnel_state("stopped", False, "idle"), "stopped")
+
+        # Stale probe_last MUST be cleared on tunnel restart and tunnel stop
+        self.runtime.probe_last = {
+            "local": {"ok": True, "latency_ms": 49},
+            "remote": {"ok": False, "error": "stale"},
+            "tested_at": "2026-12-30T15:08:04+00:00",
+        }
+        orig_start = self.runtime.tunnel.start
+        orig_stop = self.runtime.tunnel.stop
+        self.runtime.tunnel.start = lambda **kw: None
+        self.runtime.tunnel.stop = lambda: None
+        try:
+            r_restart = self.client.post("/api/tunnel/restart")
+            self.assertEqual(r_restart.status_code, 200)
+            self.assertIsNone(r_restart.json()["state"]["probe_last"])
+
+            self.runtime.probe_last = {"local": {"ok": True}, "remote": {"ok": False}}
+            r_stop = self.client.post("/api/tunnel/stop")
+            self.assertEqual(r_stop.status_code, 200)
+            self.assertIsNone(r_stop.json()["state"]["probe_last"])
+        finally:
+            self.runtime.tunnel.start = orig_start
+            self.runtime.tunnel.stop = orig_stop
+
+        # _probe_mcp_endpoint classifies DNS NXDOMAIN accurately instead of claiming propagation
+        import asyncio
+        import unittest.mock as umock
+
+        with umock.patch("hub_core.httpx.AsyncClient") as mock_client, \
+             umock.patch("hub_core._check_authoritative_doh", return_value=(False, "NXDOMAIN")), \
+             umock.patch("hub_core.asyncio.sleep", new=umock.AsyncMock()):
+            mock_inst = umock.AsyncMock()
+            mock_inst.post.side_effect = OSError("[Errno 11001] getaddrinfo failed")
+            mock_client.return_value.__aenter__.return_value = mock_inst
+            probe_nx = asyncio.run(
+                hub_core._probe_mcp_endpoint("https://dead-host.trycloudflare.com/mcp?token=abc")
+            )
+            self.assertFalse(probe_nx["ok"])
+            self.assertEqual(probe_nx.get("error_code"), "dns_nxdomain")
+            self.assertIn("NXDOMAIN", probe_nx["error"])
+
+        # state_payload exposes effective_state
+        st = self.client.get("/api/state").json()
+        self.assertIn("effective_state", st["tunnel"])
 
 
 if __name__ == "__main__":

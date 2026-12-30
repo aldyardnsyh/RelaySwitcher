@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `MINOR`: Backward-compatible new features, executors, or installer enhancements.
 - `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
+## [1.2.1] - 2026-12-30
+
+### Fixed
+- **Unified Tunnel Reachability State (`effective_state`)**: Sidebar status, System Tray icon/tooltip, KPI tile, Architecture Strip, Gemini mode tag, and Copy URL button now share one truthful state (`connected` only when DNS is actually verified ready, `dns_pending` while propagating, `dns_error` when Cloudflare authoritative DNS returns NXDOMAIN).
+- **Clear Stale Probe Results on Restart/Stop**: `start_tunnel()` and `POST /api/tunnel/stop` now reset `probe_last` to `null` so old tunnel failures never linger in `Tes Koneksi` after restarting.
+- **Authoritative DoH NXDOMAIN Detection & Crisp Messages**: Background DNS verification and `POST /api/probe` now distinguish local DNS cache lag (`dns_local_cache`) from genuine Cloudflare `NXDOMAIN` (`dns_nxdomain`) via read-only DoH checks, broadcasting `tunnel_status` live over WebSocket.
+
 ## [1.2.0] - 2026-12-30
 
 ### Added

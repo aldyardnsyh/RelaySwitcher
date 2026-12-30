@@ -430,6 +430,8 @@ class RelayDesktopApp:
     def _tray_tooltip(self, state: str) -> str:
         labels = {
             "connected": "RelaySwitcher: Terhubung (Gemini & Antigravity siap)",
+            "dns_pending": "RelaySwitcher: Tunnel terdaftar, menunggu propagasi DNS...",
+            "dns_error": "RelaySwitcher: DNS tunnel belum siap (NXDOMAIN)",
             "connecting": "RelaySwitcher: Menghubungkan Cloudflare Tunnel...",
             "error": "RelaySwitcher: Tunnel bermasalah (klik untuk periksa)",
             "stopped": "RelaySwitcher: Tunnel nonaktif (hanya lokal)",
@@ -437,11 +439,24 @@ class RelayDesktopApp:
         return labels.get(state, "RelaySwitcher MCP Hub")
 
     def _on_tunnel_state_change(self, state: str) -> None:
+        try:
+            if self.runtime is not None:
+                self.runtime.event_bus.broadcast_raw({"type": "tunnel_status", "effective_state": state})
+        except Exception:
+            pass
         if self.tray_icon is not None:
             try:
-                safe_state = state if state in ("connected", "connecting", "error", "stopped") else "stopped"
-                self.tray_icon.icon = render_relay_image(64, tray_state=safe_state)
-                self.tray_icon.title = self._tray_tooltip(safe_state)
+                icon_map = {
+                    "connected": "connected",
+                    "connecting": "connecting",
+                    "dns_pending": "connecting",
+                    "dns_error": "error",
+                    "error": "error",
+                    "stopped": "stopped",
+                }
+                icon_state = icon_map.get(state, "stopped")
+                self.tray_icon.icon = render_relay_image(64, tray_state=icon_state)
+                self.tray_icon.title = self._tray_tooltip(state)
             except Exception:
                 logger.exception("Failed updating tray icon for state=%s", state)
 
