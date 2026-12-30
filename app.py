@@ -27,10 +27,10 @@ import webview
 
 from assets.generate_icons import generate_all_assets, render_relay_image
 from cloudflared_manager import CloudflaredManager
-from hub_core import APP_DIR, ASSETS_DIR, HubRuntime, build_app, load_config
+from hub_core import APP_DIR, ASSETS_DIR, DATA_DIR, HubRuntime, build_app, load_config
 
 WINDOW_TITLE = "Relay"
-LOG_PATH = APP_DIR / "relay-app.log"
+LOG_PATH = DATA_DIR / "relay-app.log"
 NAVY_ICO_PATH = ASSETS_DIR / "relay-navy.ico"
 SERVER_WAIT_TIMEOUT = 4.0
 
@@ -58,6 +58,7 @@ def _configure_logging() -> None:
     if not logger.handlers:
         logger.setLevel(logging.INFO)
         try:
+            LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
             handler = RotatingFileHandler(
                 LOG_PATH,
                 maxBytes=512 * 1024,
