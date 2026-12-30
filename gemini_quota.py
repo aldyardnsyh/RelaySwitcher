@@ -1,18 +1,20 @@
-"""Honest Gemini Web / Desktop consumer quota & reset tracker for RelaySwitcher.
+"""Honest 2-window Gemini Web / Desktop consumer quota & reset tracker for RelaySwitcher.
 
 Important limitation (documented honestly):
 Gemini Web / Desktop consumer apps do NOT expose a sanctioned local CLI, IPC
 socket, or unauthenticated quota/reset API. This module intentionally does NOT
 scrape browser cookies or call undocumented internal endpoints.
 
-Instead, `GeminiQuotaTracker`:
-- Tracks Gemini Web / Desktop quota via explicit user input (`source="manual"`)
-  or observed HTTP 429 events (`source="event_429"`). Never fakes `"live"`.
-- Separately surfaces Antigravity CLI's live `"Gemini Models"` quota bucket
-  when passed from `agy_capabilities.snapshot_view()`, clearly distinguished so
-  users never confuse AGY quotas with consumer Gemini Web quotas.
-- Persists cleanly via `load_cache` / `save_cache` callbacks compatible with
-  `KanbanStore.get_cache` / `KanbanStore.set_cache`.
+Matches Gemini's real "Batas penggunaan" screen with TWO percentage-used windows:
+- `Penggunaan saat ini` (`current_used_pct` 0..100 + `current_reset_at`)
+- `Batas mingguan` (`weekly_used_pct` 0..100 + `weekly_reset_at`)
+
+`remaining_pct` is computed for backward compatibility as:
+    round(100.0 - max(current_used_pct, weekly_used_pct), 1)
+
+Also separately surfaces Antigravity CLI's live `"Gemini Models"` quota bucket
+when passed from `agy_capabilities.snapshot_view()`, clearly distinguished so
+users never confuse AGY quotas with consumer Gemini Web quotas.
 """
 
 from __future__ import annotations
@@ -27,6 +29,8 @@ CACHE_KEY = "gemini_web_quota"
 
 VALID_PLAN_TIERS: tuple[str, ...] = ("free", "ai_pro", "ai_ultra", "workspace", "custom")
 VALID_SOURCES: tuple[str, ...] = ("manual", "event_429", "agy_shared")
+VALID_RESET_SCOPES: tuple[str, ...] = ("current", "weekly", "both")
+VALID_RATE_LIMIT_SCOPES: tuple[str, ...] = ("current", "weekly")
 
 PLAN_TIER_LABELS: dict[str, str] = {
     "free": "Free",
@@ -106,12 +110,23 @@ def _format_countdown(seconds: int | None, *, reset_elapsed: bool) -> str:
     return "Reset < 1m"
 
 
+def _compute_window_timing(reset_at_raw: str | None, now_dt: datetime) -> tuple[datetime | None, int | None, bool, str]:
+    reset_dt = _parse_iso_dt(reset_at_raw)
+    if reset_dt is None:
+        return None, None, False, "Belum diatur"
+    diff = int((reset_dt - now_dt).total_seconds())
+    if diff <= 0:
+        return reset_dt, 0, True, "Waktunya reset"
+    return reset_dt, diff, False, _format_countdown(diff, reset_elapsed=False)
+
+
 def _default_state() -> dict[str, Any]:
     return {
         "plan_tier": "free",
-        "remaining_pct": None,
-        "prompts_remaining": None,
-        "reset_at": None,
+        "current_used_pct": None,
+        "current_reset_at": None,
+        "weekly_used_pct": None,
+        "weekly_reset_at": None,
         "last_429_at": None,
         "source": "manual",
         "note": "",
@@ -119,34 +134,18 @@ def _default_state() -> dict[str, Any]:
     }
 
 
-def _validate_pct(val: Any) -> float | None:
+def _validate_pct(val: Any, field_name: str = "used_pct") -> float | None:
     if val is None or val == "":
         return None
     if isinstance(val, bool):
-        raise ValueError("remaining_pct harus angka 0..100 atau null.")
+        raise ValueError(f"{field_name} harus angka 0..100 atau null.")
     try:
         num = float(val)
     except (TypeError, ValueError) as exc:
-        raise ValueError("remaining_pct harus angka 0..100 atau null.") from exc
+        raise ValueError(f"{field_name} harus angka 0..100 atau null.") from exc
     if not math.isfinite(num) or num < 0.0 or num > 100.0:
-        raise ValueError("remaining_pct harus berada di rentang 0..100.")
+        raise ValueError(f"{field_name} harus berada di rentang 0..100.")
     return round(num, 1)
-
-
-def _validate_prompts(val: Any) -> int | None:
-    if val is None or val == "":
-        return None
-    if isinstance(val, bool):
-        raise ValueError("prompts_remaining harus bilangan bulat >= 0 atau null.")
-    if isinstance(val, float) and (not math.isfinite(val) or not val.is_integer()):
-        raise ValueError("prompts_remaining harus bilangan bulat >= 0 atau null.")
-    try:
-        num = int(val)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("prompts_remaining harus bilangan bulat >= 0 atau null.") from exc
-    if num < 0 or num > 1_000_000:
-        raise ValueError("prompts_remaining harus di rentang 0..1000000.")
-    return num
 
 
 def _validate_iso_optional(val: Any, field_name: str) -> str | None:
@@ -167,6 +166,13 @@ def _validate_note(val: Any) -> str:
     if len(cleaned) > MAX_NOTE_LEN:
         raise ValueError(f"note maksimal {MAX_NOTE_LEN} karakter.")
     return cleaned
+
+
+def _compute_remaining_pct(current_used: float | None, weekly_used: float | None) -> float | None:
+    vals = [float(x) for x in (current_used, weekly_used) if x is not None]
+    if not vals:
+        return None
+    return round(max(0.0, 100.0 - max(vals)), 1)
 
 
 def extract_agy_gemini_reference(agy_snapshot: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -217,7 +223,7 @@ def extract_agy_gemini_reference(agy_snapshot: dict[str, Any] | None) -> dict[st
 
 
 class GeminiQuotaTracker:
-    """Thread-safe tracker for Gemini Web/Desktop consumer quota (zero cookie scraping)."""
+    """Thread-safe 2-window tracker for Gemini Web/Desktop consumer quota (zero cookie scraping)."""
 
     def __init__(
         self,
@@ -249,20 +255,35 @@ class GeminiQuotaTracker:
         src = str(data.get("source") or "manual").strip().lower()
         base["source"] = src if src in VALID_SOURCES else "manual"
 
+        # New 2-window percentage-used fields
         try:
-            base["remaining_pct"] = _validate_pct(data.get("remaining_pct"))
+            base["current_used_pct"] = _validate_pct(data.get("current_used_pct"), "current_used_pct")
         except ValueError:
-            base["remaining_pct"] = None
+            base["current_used_pct"] = None
         try:
-            base["prompts_remaining"] = _validate_prompts(data.get("prompts_remaining"))
+            base["weekly_used_pct"] = _validate_pct(data.get("weekly_used_pct"), "weekly_used_pct")
         except ValueError:
-            base["prompts_remaining"] = None
+            base["weekly_used_pct"] = None
 
-        base["reset_at"] = _parse_iso_dt(data.get("reset_at"))
-        base["reset_at"] = _to_iso_utc(base["reset_at"]) if base["reset_at"] else None
+        cur_reset = _parse_iso_dt(data.get("current_reset_at"))
+        base["current_reset_at"] = _to_iso_utc(cur_reset) if cur_reset else None
+        wk_reset = _parse_iso_dt(data.get("weekly_reset_at"))
+        base["weekly_reset_at"] = _to_iso_utc(wk_reset) if wk_reset else None
 
-        base["last_429_at"] = _parse_iso_dt(data.get("last_429_at"))
-        base["last_429_at"] = _to_iso_utc(base["last_429_at"]) if base["last_429_at"] else None
+        # Graceful migration from legacy v5.0 single remaining_pct/reset_at schema
+        if base["current_used_pct"] is None and base["weekly_used_pct"] is None and data.get("remaining_pct") is not None:
+            try:
+                legacy_rem = _validate_pct(data.get("remaining_pct"), "remaining_pct")
+                if legacy_rem is not None:
+                    base["current_used_pct"] = round(100.0 - legacy_rem, 1)
+            except ValueError:
+                pass
+        if base["current_reset_at"] is None and data.get("reset_at") is not None:
+            legacy_reset = _parse_iso_dt(data.get("reset_at"))
+            base["current_reset_at"] = _to_iso_utc(legacy_reset) if legacy_reset else None
+
+        last_429 = _parse_iso_dt(data.get("last_429_at"))
+        base["last_429_at"] = _to_iso_utc(last_429) if last_429 else None
 
         updated = _parse_iso_dt(data.get("updated_at"))
         base["updated_at"] = _to_iso_utc(updated) if updated else None
@@ -291,41 +312,79 @@ class GeminiQuotaTracker:
         now_dt: datetime,
         agy_gemini_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        reset_dt = _parse_iso_dt(self._state.get("reset_at"))
-        last_429_dt = _parse_iso_dt(self._state.get("last_429_at"))
-        seconds_until_reset: int | None = None
-        reset_elapsed = False
         changed = False
+        cur_dt, cur_secs, cur_elapsed, cur_label = _compute_window_timing(
+            self._state.get("current_reset_at"), now_dt
+        )
+        wk_dt, wk_secs, wk_elapsed, wk_label = _compute_window_timing(
+            self._state.get("weekly_reset_at"), now_dt
+        )
+        last_429_dt = _parse_iso_dt(self._state.get("last_429_at"))
 
-        if reset_dt is not None:
-            diff = int((reset_dt - now_dt).total_seconds())
-            if diff <= 0:
-                seconds_until_reset = 0
-                reset_elapsed = True
-                # Auto-clear expired 429 flag once reset window passes
-                if last_429_dt is not None and last_429_dt <= reset_dt:
-                    self._state["last_429_at"] = None
-                    last_429_dt = None
-                    changed = True
-            else:
-                seconds_until_reset = diff
+        # Auto-reset current window usage and clear expired 429 once current_reset_at passes
+        if cur_elapsed:
+            if self._state.get("current_used_pct") is not None and float(self._state["current_used_pct"]) > 0.0:
+                self._state["current_used_pct"] = 0.0
+                changed = True
+            if last_429_dt is not None and cur_dt is not None and last_429_dt <= cur_dt:
+                self._state["last_429_at"] = None
+                last_429_dt = None
+                changed = True
+
+        # Auto-reset weekly window usage and clear expired 429 once weekly_reset_at passes
+        if wk_elapsed:
+            if self._state.get("weekly_used_pct") is not None and float(self._state["weekly_used_pct"]) > 0.0:
+                self._state["weekly_used_pct"] = 0.0
+                changed = True
+            if last_429_dt is not None and wk_dt is not None and last_429_dt <= wk_dt:
+                self._state["last_429_at"] = None
+                last_429_dt = None
+                changed = True
 
         if changed:
             self._save()
 
+        cur_used = self._state["current_used_pct"]
+        wk_used = self._state["weekly_used_pct"]
+        remaining_pct = _compute_remaining_pct(cur_used, wk_used)
+
+        # Primary compat reset fields reflect current window, falling back to weekly if unset
+        if self._state.get("current_reset_at"):
+            compat_reset_at = self._state["current_reset_at"]
+            compat_secs = cur_secs
+            compat_elapsed = cur_elapsed
+            compat_label = cur_label
+        else:
+            compat_reset_at = self._state.get("weekly_reset_at")
+            compat_secs = wk_secs
+            compat_elapsed = wk_elapsed
+            compat_label = wk_label
+
         source = self._state["source"]
         tier = self._state["plan_tier"]
-        rate_limit_active = last_429_dt is not None and not reset_elapsed
+        rate_limit_active = last_429_dt is not None and not (
+            (cur_elapsed and self._state.get("current_reset_at"))
+            or (wk_elapsed and self._state.get("weekly_reset_at") and not self._state.get("current_reset_at"))
+        )
 
         return {
             "plan_tier": tier,
             "plan_tier_label": PLAN_TIER_LABELS.get(tier, tier),
-            "remaining_pct": self._state["remaining_pct"],
-            "prompts_remaining": self._state["prompts_remaining"],
-            "reset_at": self._state["reset_at"],
-            "seconds_until_reset": seconds_until_reset,
-            "reset_elapsed": reset_elapsed,
-            "reset_label": _format_countdown(seconds_until_reset, reset_elapsed=reset_elapsed),
+            "current_used_pct": cur_used,
+            "current_reset_at": self._state["current_reset_at"],
+            "current_seconds_until_reset": cur_secs,
+            "current_reset_elapsed": cur_elapsed,
+            "current_reset_label": cur_label,
+            "weekly_used_pct": wk_used,
+            "weekly_reset_at": self._state["weekly_reset_at"],
+            "weekly_seconds_until_reset": wk_secs,
+            "weekly_reset_elapsed": wk_elapsed,
+            "weekly_reset_label": wk_label,
+            "remaining_pct": remaining_pct,
+            "reset_at": compat_reset_at,
+            "seconds_until_reset": compat_secs,
+            "reset_elapsed": compat_elapsed,
+            "reset_label": compat_label,
             "last_429_at": self._state["last_429_at"],
             "rate_limit_active": rate_limit_active,
             "source": source,
@@ -334,7 +393,8 @@ class GeminiQuotaTracker:
             "cookie_scraping_enabled": False,
             "honesty_note": (
                 "Gemini Web/Desktop tidak menyediakan API kuota lokal publik tanpa API key. "
-                "Data ini dicatat manual atau dari event HTTP 429; RelaySwitcher tidak melakukan cookie scraping."
+                "Data 2 jendela (% digunakan) ini dicatat manual atau dari event HTTP 429; "
+                "RelaySwitcher tidak melakukan cookie scraping."
             ),
             "note": self._state["note"],
             "updated_at": self._state["updated_at"],
@@ -362,47 +422,50 @@ class GeminiQuotaTracker:
             raise ValueError("Payload update kuota Gemini harus berupa objek JSON.")
         now_dt = _coerce_now(now)
 
-        allowed_keys = {
-            "plan_tier",
-            "remaining_pct",
-            "prompts_remaining",
-            "reset_at",
-            "last_429_at",
-            "source",
-            "note",
-        }
+        # `prompts_remaining` is accepted and ignored gracefully for legacy callers.
         updates: dict[str, Any] = {}
-        for k, v in payload.items():
-            if k not in allowed_keys:
-                continue
-            if k == "plan_tier":
-                tier = str(v or "").strip().lower()
-                if tier not in VALID_PLAN_TIERS:
-                    raise ValueError(
-                        f"plan_tier tidak valid: {v!r}. Pilihan: {', '.join(VALID_PLAN_TIERS)}."
-                    )
-                updates["plan_tier"] = tier
-            elif k == "remaining_pct":
-                updates["remaining_pct"] = _validate_pct(v)
-            elif k == "prompts_remaining":
-                updates["prompts_remaining"] = _validate_prompts(v)
-            elif k == "reset_at":
-                updates["reset_at"] = _validate_iso_optional(v, "reset_at")
-            elif k == "last_429_at":
-                updates["last_429_at"] = _validate_iso_optional(v, "last_429_at")
-            elif k == "source":
-                src = str(v or "").strip().lower()
-                if src == "live":
-                    raise ValueError(
-                        "source='live' ditolak: Gemini Web/Desktop tidak memiliki API kuota lokal live."
-                    )
-                if src not in VALID_SOURCES:
-                    raise ValueError(
-                        f"source tidak valid: {v!r}. Pilihan: {', '.join(VALID_SOURCES)}."
-                    )
-                updates["source"] = src
-            elif k == "note":
-                updates["note"] = _validate_note(v)
+        if "plan_tier" in payload:
+            tier = str(payload.get("plan_tier") or "").strip().lower()
+            if tier not in VALID_PLAN_TIERS:
+                raise ValueError(
+                    f"plan_tier tidak valid: {payload.get('plan_tier')!r}. Pilihan: {', '.join(VALID_PLAN_TIERS)}."
+                )
+            updates["plan_tier"] = tier
+
+        if "current_used_pct" in payload:
+            updates["current_used_pct"] = _validate_pct(payload.get("current_used_pct"), "current_used_pct")
+        elif "remaining_pct" in payload and "weekly_used_pct" not in payload:
+            rem = _validate_pct(payload.get("remaining_pct"), "remaining_pct")
+            updates["current_used_pct"] = None if rem is None else round(100.0 - rem, 1)
+
+        if "weekly_used_pct" in payload:
+            updates["weekly_used_pct"] = _validate_pct(payload.get("weekly_used_pct"), "weekly_used_pct")
+
+        if "current_reset_at" in payload:
+            updates["current_reset_at"] = _validate_iso_optional(payload.get("current_reset_at"), "current_reset_at")
+        elif "reset_at" in payload and "weekly_reset_at" not in payload:
+            updates["current_reset_at"] = _validate_iso_optional(payload.get("reset_at"), "reset_at")
+
+        if "weekly_reset_at" in payload:
+            updates["weekly_reset_at"] = _validate_iso_optional(payload.get("weekly_reset_at"), "weekly_reset_at")
+
+        if "last_429_at" in payload:
+            updates["last_429_at"] = _validate_iso_optional(payload.get("last_429_at"), "last_429_at")
+
+        if "source" in payload:
+            src = str(payload.get("source") or "").strip().lower()
+            if src == "live":
+                raise ValueError(
+                    "source='live' ditolak: Gemini Web/Desktop tidak memiliki API kuota lokal live."
+                )
+            if src not in VALID_SOURCES:
+                raise ValueError(
+                    f"source tidak valid: {payload.get('source')!r}. Pilihan: {', '.join(VALID_SOURCES)}."
+                )
+            updates["source"] = src
+
+        if "note" in payload:
+            updates["note"] = _validate_note(payload.get("note"))
 
         with self._lock:
             self._state.update(updates)
@@ -417,9 +480,15 @@ class GeminiQuotaTracker:
         retry_after_seconds: int | float = 0,
         note: str = "",
         *,
+        scope: str = "current",
         now: datetime | float | int | str | None = None,
         agy_gemini_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        clean_scope = str(scope or "current").strip().lower()
+        if clean_scope not in VALID_RATE_LIMIT_SCOPES:
+            raise ValueError(
+                f"scope tidak valid: {scope!r}. Pilihan: {', '.join(VALID_RATE_LIMIT_SCOPES)}."
+            )
         if isinstance(retry_after_seconds, bool):
             raise ValueError("retry_after_seconds harus angka >= 0.")
         try:
@@ -436,11 +505,9 @@ class GeminiQuotaTracker:
         with self._lock:
             self._state["last_429_at"] = now_iso
             self._state["source"] = "event_429"
-            self._state["remaining_pct"] = 0.0
-            if self._state.get("prompts_remaining") is not None:
-                self._state["prompts_remaining"] = 0
+            self._state[f"{clean_scope}_used_pct"] = 100.0
             if ra_clamped > 0:
-                self._state["reset_at"] = _to_iso_utc(now_dt + timedelta(seconds=ra_clamped))
+                self._state[f"{clean_scope}_reset_at"] = _to_iso_utc(now_dt + timedelta(seconds=ra_clamped))
             if clean_note:
                 self._state["note"] = clean_note
             self._state["updated_at"] = now_iso
@@ -450,23 +517,39 @@ class GeminiQuotaTracker:
     def mark_reset(
         self,
         *,
-        remaining_pct: float = 100.0,
+        scope: str = "current",
+        used_pct: float = 0.0,
+        remaining_pct: float | None = None,
         note: str = "",
         next_reset_at: str | None = None,
         now: datetime | float | int | str | None = None,
         agy_gemini_snapshot: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        pct = _validate_pct(remaining_pct)
+        clean_scope = str(scope or "current").strip().lower()
+        if clean_scope not in VALID_RESET_SCOPES:
+            raise ValueError(
+                f"scope tidak valid: {scope!r}. Pilihan: {', '.join(VALID_RESET_SCOPES)}."
+            )
+        if remaining_pct is not None:
+            rem_val = _validate_pct(remaining_pct, "remaining_pct")
+            target_used = 0.0 if rem_val is None else round(100.0 - rem_val, 1)
+        else:
+            u_val = _validate_pct(used_pct, "used_pct")
+            target_used = 0.0 if u_val is None else u_val
+
         clean_note = _validate_note(note)
         next_reset = _validate_iso_optional(next_reset_at, "next_reset_at")
         now_dt = _coerce_now(now)
         now_iso = _to_iso_utc(now_dt)
 
         with self._lock:
-            self._state["remaining_pct"] = 100.0 if pct is None else pct
-            self._state["prompts_remaining"] = None
+            if clean_scope in ("current", "both"):
+                self._state["current_used_pct"] = target_used
+                self._state["current_reset_at"] = next_reset
+            if clean_scope in ("weekly", "both"):
+                self._state["weekly_used_pct"] = target_used
+                self._state["weekly_reset_at"] = next_reset
             self._state["last_429_at"] = None
-            self._state["reset_at"] = next_reset
             self._state["source"] = "manual"
             if clean_note:
                 self._state["note"] = clean_note
