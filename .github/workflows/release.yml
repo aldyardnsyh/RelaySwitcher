@@ -41,9 +41,13 @@ jobs:
           }
           uv pip install pyinstaller
 
-      - name: Verify Python syntax, unit tests, and UI JS
+      - name: Publish guard and verification (syntax, tests, UI JS)
+        env:
+          RELAY_DISABLE_AUTO_UPDATE: "1"
         shell: pwsh
         run: |
+          uv run --no-sync python scripts/publish_guard.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $pyFiles = Get-ChildItem -Recurse -Filter '*.py' | Where-Object { $_.FullName -notmatch '\\(\.git|\.venv|__pycache__|build|dist)(\\|$)' } | Select-Object -ExpandProperty FullName
           uv run --no-sync python -m py_compile $pyFiles
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
