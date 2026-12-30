@@ -237,6 +237,7 @@
             <circle cx="7.5" cy="14.5" r="1.75" />
           </svg>
           <span class="nav-label">Pengaturan</span>
+          <span class="nav-badge" id="tab-settings-update-badge" hidden>Baru</span>
         </button>
 
         <button
@@ -1080,7 +1081,7 @@
                   <h2 id="heading-oc-free" class="card-title">Model Free-Tier Teratas (Auto-Sinkron)</h2>
                   <span class="chip" id="oc-free-source-chip" data-tone="accent">Auto</span>
                 </div>
-                <p class="card-desc">Model gratis OpenCode diperingkatkan otomatis berdasarkan kemampuan Reasoning/Thinking dan ukuran Context Window terbesar. Tanpa model berbayar di pool cadangan.</p>
+                <p class="card-desc">Model gratis OpenCode diperingkatkan berdasarkan bukti benchmark coding &amp; reasoning terverifikasi (bukan sekadar ukuran context window; model stealth/belum terverifikasi ditandai jujur).</p>
               </div>
               <div class="action-row">
                 <button type="button" class="btn btn-primary btn-sm" id="btn-oc-sync-free">Sinkron Ulang</button>
@@ -1303,16 +1304,17 @@
               <div class="card-head">
                 <div class="card-head-text">
                   <div class="setting-label-row">
-                    <h2 id="heading-gemini-quota" class="card-title">Quota Gemini (Web / Desktop)</h2>
+                    <h2 id="heading-gemini-quota" class="card-title">Batas Penggunaan Gemini (Web / Desktop)</h2>
                     <span class="chip" id="gem-quota-source-chip">Manual / Estimasi</span>
                   </div>
                   <p class="card-desc">
-                    Pelacak terpisah dari kuota Gemini Models pada Antigravity CLI (Live). Aplikasi Gemini Web/Desktop konsumen tidak menyediakan API kuota lokal resmi tanpa cookie scraping, sehingga RelaySwitcher mencatat estimasi jujur dan jadwal reset secara manual atau dari event 429.
+                    Meniru layar Batas Penggunaan Gemini (2 jendela % digunakan: Penggunaan saat ini dan Batas mingguan). Terpisah dari kuota Gemini Models pada Antigravity CLI (Live). Tanpa cookie scraping atau akses endpoint privat.
                   </p>
                 </div>
-                <div class="action-row">
+                <div class="action-row gem-head-actions">
                   <button type="button" class="btn btn-secondary btn-sm" id="btn-gem-mark-429">Tandai 429</button>
-                  <button type="button" class="btn btn-secondary btn-sm" id="btn-gem-mark-reset">Reset Sekarang</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-gem-reset-current">Reset Saat Ini</button>
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-gem-reset-weekly">Reset Mingguan</button>
                 </div>
               </div>
 
@@ -1322,13 +1324,29 @@
                     <span class="setting-label">Gemini Web / Desktop (Pelacak)</span>
                     <span class="chip" id="gem-quota-tier-chip" data-tone="accent">AI Pro</span>
                   </div>
-                  <div class="gem-quota-meter-row">
-                    <span class="gem-quota-pct" id="gem-quota-pct-text">Belum diisi</span>
-                    <span class="gem-quota-countdown" id="gem-quota-countdown">Reset belum dijadwalkan</span>
+
+                  <div class="gem-window-row">
+                    <div class="gem-quota-meter-row">
+                      <span class="gem-window-label">Penggunaan saat ini</span>
+                      <span class="gem-window-pct" id="gem-current-pct-text">0% digunakan</span>
+                    </div>
+                    <div class="progress-track">
+                      <div class="progress-fill" id="gem-current-bar" style="width: 0%;"></div>
+                    </div>
+                    <span class="gem-quota-countdown" id="gem-current-reset-text">Reset belum dijadwalkan</span>
                   </div>
-                  <div class="progress-track">
-                    <div class="progress-fill" id="gem-quota-bar" style="width: 0%;"></div>
+
+                  <div class="gem-window-row">
+                    <div class="gem-quota-meter-row">
+                      <span class="gem-window-label">Batas mingguan</span>
+                      <span class="gem-window-pct" id="gem-weekly-pct-text">0% digunakan</span>
+                    </div>
+                    <div class="progress-track">
+                      <div class="progress-fill" id="gem-weekly-bar" style="width: 0%;"></div>
+                    </div>
+                    <span class="gem-quota-countdown" id="gem-weekly-reset-text">Reset belum dijadwalkan</span>
                   </div>
+
                   <div class="gem-compare-meta" id="gem-quota-meta-line">Tanpa cookie scraping atau akses endpoint privat.</div>
                 </div>
 
@@ -1349,7 +1367,7 @@
               </div>
 
               <form id="form-gemini-quota" class="gem-quota-form" novalidate>
-                <div class="gem-form-grid">
+                <div class="gem-form-grid-5">
                   <div class="sub-field">
                     <label class="field-label" for="gem-input-tier">Paket Akun</label>
                     <select id="gem-input-tier" class="select-input">
@@ -1361,23 +1379,60 @@
                     </select>
                   </div>
                   <div class="sub-field">
-                    <label class="field-label" for="gem-input-pct">Sisa Kuota (%)</label>
-                    <input id="gem-input-pct" type="number" class="text-input mono-input" min="0" max="100" placeholder="0 - 100" />
+                    <label class="field-label" for="gem-input-current-pct">Penggunaan saat ini (%)</label>
+                    <input id="gem-input-current-pct" type="number" class="text-input mono-input" min="0" max="100" placeholder="0 - 100" />
                   </div>
                   <div class="sub-field">
-                    <label class="field-label" for="gem-input-prompts">Sisa Prompt (opsional)</label>
-                    <input id="gem-input-prompts" type="number" class="text-input mono-input" min="0" placeholder="Contoh: 40" />
+                    <label class="field-label" for="gem-input-current-reset">Jadwal Reset Saat Ini</label>
+                    <input id="gem-input-current-reset" type="datetime-local" class="text-input mono-input" />
                   </div>
                   <div class="sub-field">
-                    <label class="field-label" for="gem-input-reset">Jadwal Reset</label>
-                    <input id="gem-input-reset" type="datetime-local" class="text-input mono-input" />
+                    <label class="field-label" for="gem-input-weekly-pct">Batas mingguan (%)</label>
+                    <input id="gem-input-weekly-pct" type="number" class="text-input mono-input" min="0" max="100" placeholder="0 - 100" />
+                  </div>
+                  <div class="sub-field">
+                    <label class="field-label" for="gem-input-weekly-reset">Jadwal Reset Mingguan</label>
+                    <input id="gem-input-weekly-reset" type="datetime-local" class="text-input mono-input" />
                   </div>
                 </div>
                 <div class="gem-form-foot">
-                  <input id="gem-input-note" type="text" class="text-input" maxlength="200" placeholder="Catatan singkat (opsional, contoh: 2.5 Pro limit sampai sore)" />
+                  <input id="gem-input-note" type="text" class="text-input" maxlength="200" placeholder="Catatan singkat (opsional, contoh: 2.5 Pro mendekati batas mingguan)" />
                   <button type="submit" class="btn btn-primary btn-sm" id="btn-gem-save">Simpan</button>
                 </div>
               </form>
+            </article>
+
+            <article class="card settings-span-full" id="card-app-update" aria-labelledby="heading-app-update">
+              <div class="card-head">
+                <div class="card-head-text">
+                  <div class="setting-label-row">
+                    <h2 id="heading-app-update" class="card-title">Pembaruan Aplikasi (GitHub Releases)</h2>
+                    <span class="chip" id="update-status-chip">Belum dicek</span>
+                  </div>
+                  <p class="card-desc">
+                    Pemeriksaan versi resmi RelaySwitcher melalui API publik GitHub Releases (read-only, tanpa telemetri).
+                  </p>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn btn-secondary btn-sm" id="btn-check-update">Cek Pembaruan</button>
+                  <a class="btn btn-primary btn-sm" id="link-update-download" href="https://github.com/aldyardnsyh/RelaySwitcher/releases" target="_blank" rel="noopener noreferrer" hidden>Unduh Installer</a>
+                </div>
+              </div>
+              <div class="update-card-grid">
+                <div class="diag-cell">
+                  <span class="diag-label">Versi Terpasang</span>
+                  <span class="diag-val" id="update-current-ver">v5.0.0</span>
+                </div>
+                <div class="diag-cell">
+                  <span class="diag-label">Rilis Terbaru</span>
+                  <span class="diag-val" id="update-latest-ver">-</span>
+                </div>
+                <div class="diag-cell">
+                  <span class="diag-label">Sumber / Status</span>
+                  <span class="diag-val" id="update-source-text">Klik Cek Pembaruan</span>
+                </div>
+              </div>
+              <p class="update-notes-excerpt" id="update-notes-excerpt" hidden></p>
             </article>
 
             <article class="card" aria-labelledby="heading-executor-settings">
@@ -1429,7 +1484,7 @@
                 <div class="setting-row">
                   <div>
                     <label class="setting-label" for="toggle-opencode-free-only">Hanya pakai model free-tier</label>
-                    <p class="setting-desc">Batasi pool otomatis OpenCode hanya ke model gratis (auto-ranked menurut Reasoning/Thinking dan Context Window).</p>
+                    <p class="setting-desc">Batasi pool otomatis OpenCode hanya ke model gratis (auto-ranked berdasarkan benchmark coding &amp; reasoning terverifikasi).</p>
                   </div>
                   <label class="switch">
                     <input type="checkbox" id="toggle-opencode-free-only" checked />

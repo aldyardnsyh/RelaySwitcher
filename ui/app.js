@@ -879,6 +879,26 @@ function getAgyGeminiBucket(cap) {
   return found;
 }
 
+function formatGeminiWindowReset(iso, fallbackLabel, mode) {
+  if (!iso) return fallbackLabel || "Reset belum dijadwalkan";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return fallbackLabel || "Format reset tidak valid";
+  const diffSec = Math.floor((d.getTime() - Date.now()) / 1000);
+  if (diffSec <= 0) return "Waktunya reset";
+  const pad = (x) => String(x).padStart(2, "0");
+  const hm = `${pad(d.getHours())}.${pad(d.getMinutes())}`;
+  const now = new Date();
+  const sameDay =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  if (mode === "current" || sameDay) {
+    return `Direset pukul ${hm} (${formatElapsedSeconds(diffSec)})`;
+  }
+  const dayMonth = d.toLocaleDateString("id-ID", { day: "numeric", month: "short" });
+  return `Direset pada ${dayMonth} pukul ${hm} (${formatElapsedSeconds(diffSec)})`;
+}
+
 function renderGeminiQuota(qView, cap) {
   const q = qView || state.geminiQuota || null;
   const srcRaw = String(q?.source || "manual").toLowerCase();
@@ -890,15 +910,25 @@ function renderGeminiQuota(qView, cap) {
       : "Manual / Estimasi");
   const sourceTone = is429 ? "err" : "warn";
 
-  const pct = typeof q?.remaining_pct === "number" && Number.isFinite(q.remaining_pct)
-    ? Math.max(0, Math.min(100, Math.round(q.remaining_pct)))
-    : null;
-  const prompts = typeof q?.prompts_remaining === "number" && Number.isFinite(q.prompts_remaining)
-    ? Math.max(0, Math.round(q.prompts_remaining))
-    : null;
-  const cd = getGeminiCountdownInfo(q);
-  const cdLabel = q?.reset_at ? cd.label : (q?.reset_label || cd.label);
+  // 2-window % digunakan (backward-compatible fallback from legacy remaining_pct)
+  const legacyUsed =
+    typeof q?.remaining_pct === "number" && Number.isFinite(q.remaining_pct)
+      ? Math.max(0, Math.min(100, Math.round(100 - q.remaining_pct)))
+      : 0;
+  const curUsed =
+    typeof q?.current_used_pct === "number" && Number.isFinite(q.current_used_pct)
+      ? Math.max(0, Math.min(100, Math.round(q.current_used_pct)))
+      : 0;
+  const wkUsed =
+    typeof q?.weekly_used_pct === "number" && Number.isFinite(q.weekly_used_pct)
+      ? Math.max(0, Math.min(100, Math.round(q.weekly_used_pct)))
+      : legacyUsed;
+  const curResetIso = q?.current_reset_at || null;
+  const wkResetIso = q?.weekly_reset_at || q?.reset_at || null;
+  const curResetLabel = formatGeminiWindowReset(curResetIso, q?.current_reset_label, "current");
+  const wkResetLabel = formatGeminiWindowReset(wkResetIso, q?.weekly_reset_label || q?.reset_label, "weekly");
   const tierLabel = q?.plan_tier_label || formatGeminiTierLabel(q?.plan_tier || "ai_pro");
+  const toneForUsed = (u) => (u >= 90 ? "err" : u >= 75 ? "warn" : "");
 
   // Compact sidebar indicator
   const sideChip = $("#sidebar-gemini-chip");
@@ -908,11 +938,7 @@ function renderGeminiQuota(qView, cap) {
     sideChip.dataset.tone = sourceTone;
   }
   if (sideLine) {
-    const parts = [];
-    if (pct !== null) parts.push(`${pct}%`);
-    if (prompts !== null) parts.push(`${prompts}p`);
-    if (q?.reset_at) parts.push(cd.elapsed ? "Reset siap" : cd.label.replace("Reset dalam ", ""));
-    sideLine.textContent = parts.length ? `${tierLabel}: ${parts.join(" | ")}` : `${tierLabel}: Belum diisi`;
+    sideLine.textContent = `Saat ini ${curUsed}% | Mgg ${wkUsed}%`;
   }
 
   // Full settings card
@@ -923,19 +949,30 @@ function renderGeminiQuota(qView, cap) {
   }
   const tierChip = $("#gem-quota-tier-chip");
   if (tierChip) tierChip.textContent = tierLabel;
-  const pctEl = $("#gem-quota-pct-text");
-  if (pctEl) {
-    pctEl.textContent =
-      pct !== null
-        ? `${pct}%${prompts !== null ? ` (${prompts} prompt)` : ""}`
-        : prompts !== null
-          ? `${prompts} prompt tersisa`
-          : "Belum diisi";
+
+  const curPctEl = $("#gem-current-pct-text");
+  if (curPctEl) curPctEl.textContent = `${curUsed}% digunakan`;
+  const curBarEl = $("#gem-current-bar");
+  if (curBarEl) {
+    curBarEl.style.width = `${curUsed}%`;
+    const t = toneForUsed(curUsed);
+    if (t) curBarEl.dataset.tone = t;
+    else delete curBarEl.dataset.tone;
   }
-  const cdEl = $("#gem-quota-countdown");
-  if (cdEl) cdEl.textContent = cdLabel;
-  const barEl = $("#gem-quota-bar");
-  if (barEl) barEl.style.width = `${pct !== null ? pct : 0}%`;
+  const curResetEl = $("#gem-current-reset-text");
+  if (curResetEl) curResetEl.textContent = curResetLabel;
+
+  const wkPctEl = $("#gem-weekly-pct-text");
+  if (wkPctEl) wkPctEl.textContent = `${wkUsed}% digunakan`;
+  const wkBarEl = $("#gem-weekly-bar");
+  if (wkBarEl) {
+    wkBarEl.style.width = `${wkUsed}%`;
+    const t = toneForUsed(wkUsed);
+    if (t) wkBarEl.dataset.tone = t;
+    else delete wkBarEl.dataset.tone;
+  }
+  const wkResetEl = $("#gem-weekly-reset-text");
+  if (wkResetEl) wkResetEl.textContent = wkResetLabel;
 
   const metaEl = $("#gem-quota-meta-line");
   if (metaEl) {
@@ -951,9 +988,10 @@ function renderGeminiQuota(qView, cap) {
   const isEditing = Boolean(form && form.contains(document.activeElement));
   if (!isEditing && q) {
     if ($("#gem-input-tier") && q.plan_tier) $("#gem-input-tier").value = q.plan_tier;
-    if ($("#gem-input-pct")) $("#gem-input-pct").value = pct !== null ? String(pct) : "";
-    if ($("#gem-input-prompts")) $("#gem-input-prompts").value = prompts !== null ? String(prompts) : "";
-    if ($("#gem-input-reset")) $("#gem-input-reset").value = toDatetimeLocalValue(q.reset_at);
+    if ($("#gem-input-current-pct")) $("#gem-input-current-pct").value = String(curUsed);
+    if ($("#gem-input-current-reset")) $("#gem-input-current-reset").value = toDatetimeLocalValue(curResetIso);
+    if ($("#gem-input-weekly-pct")) $("#gem-input-weekly-pct").value = String(wkUsed);
+    if ($("#gem-input-weekly-reset")) $("#gem-input-weekly-reset").value = toDatetimeLocalValue(wkResetIso);
     if ($("#gem-input-note")) $("#gem-input-note").value = q.note || "";
   }
 
@@ -1024,6 +1062,84 @@ function renderGeminiQuota(qView, cap) {
     if (agyPct) agyPct.textContent = "-";
     if (agyReset) agyReset.textContent = "Segarkan Kuota AGY di atas";
     if (agyBar) agyBar.style.width = "0%";
+  }
+}
+
+function renderAppUpdateStatus(u) {
+  const chip = $("#update-status-chip");
+  const badge = $("#tab-settings-update-badge");
+  const curEl = $("#update-current-ver");
+  const latEl = $("#update-latest-ver");
+  const srcEl = $("#update-source-text");
+  const dlLink = $("#link-update-download");
+  const notesEl = $("#update-notes-excerpt");
+  if (!u) return;
+
+  const curVer = u.current_version ? `v${String(u.current_version).replace(/^v/, "")}` : "v5.0.0";
+  const latVer = u.latest_version ? `v${String(u.latest_version).replace(/^v/, "")}` : "-";
+  if (curEl) curEl.textContent = curVer;
+  if (latEl) latEl.textContent = latVer;
+
+  if (u.update_available) {
+    if (chip) {
+      chip.textContent = "Pembaruan tersedia";
+      chip.dataset.tone = "warn";
+    }
+    if (badge) badge.hidden = false;
+    if (srcEl) srcEl.textContent = `Tersedia di GitHub (${u.source || "github"})`;
+    const href = u.installer_url || u.release_url || "";
+    if (dlLink && href) {
+      dlLink.href = href;
+      dlLink.textContent = u.installer_name ? "Unduh Installer (.exe)" : "Buka Rilis GitHub";
+      dlLink.hidden = false;
+    }
+  } else if (u.ok === false || u.source === "offline") {
+    if (chip) {
+      chip.textContent = "Offline / Gagal";
+      chip.dataset.tone = "err";
+    }
+    if (badge) badge.hidden = true;
+    if (srcEl) srcEl.textContent = u.error || "Tidak dapat menghubungi GitHub";
+    if (dlLink) dlLink.hidden = true;
+  } else {
+    if (chip) {
+      chip.textContent = "Versi terbaru";
+      chip.dataset.tone = "ok";
+    }
+    if (badge) badge.hidden = true;
+    if (srcEl) srcEl.textContent = `Terbaru (${u.source || "github"})`;
+    if (dlLink) dlLink.hidden = true;
+  }
+
+  if (notesEl) {
+    if (u.notes_excerpt) {
+      notesEl.textContent = u.notes_excerpt;
+      notesEl.hidden = false;
+    } else {
+      notesEl.hidden = true;
+    }
+  }
+}
+
+async function checkAppUpdate(forceRefresh = false) {
+  const btn = $("#btn-check-update");
+  const chip = $("#update-status-chip");
+  if (btn) btn.disabled = true;
+  if (chip) {
+    chip.textContent = "Memeriksa...";
+    chip.dataset.tone = "warn";
+  }
+  try {
+    const res = await apiFetch(`/api/update/check?refresh=${forceRefresh ? "1" : "0"}`);
+    renderAppUpdateStatus(res);
+    if (forceRefresh) {
+      showToast(res?.update_available ? `Pembaruan ${res.latest_version} tersedia.` : "Aplikasi sudah versi terbaru.");
+    }
+  } catch (err) {
+    renderAppUpdateStatus({ ok: false, source: "offline", error: err.message });
+    if (forceRefresh) showToast(err.message);
+  } finally {
+    if (btn) btn.disabled = false;
   }
 }
 
@@ -1105,17 +1221,38 @@ function renderOpenCodeFreeModels() {
 
     const pills = document.createElement("div");
     pills.className = "oc-free-pills";
+    const benchStatus = String(m.benchmark_status || "").toLowerCase();
+    if (benchStatus) {
+      const bChip = document.createElement("span");
+      bChip.className = "chip";
+      if (benchStatus === "verified") {
+        bChip.dataset.tone = "ok";
+        bChip.textContent = "Terverifikasi";
+      } else if (benchStatus === "partial") {
+        bChip.dataset.tone = "warn";
+        bChip.textContent = "Parsial";
+      } else {
+        bChip.textContent = "Belum terverifikasi / Stealth";
+      }
+      if (m.benchmark_source) bChip.title = `Sumber: ${m.benchmark_source}`;
+      pills.appendChild(bChip);
+    }
+    if (typeof m.benchmark_score === "number") {
+      const bsChip = document.createElement("span");
+      bsChip.className = "chip";
+      bsChip.dataset.tone = "accent";
+      bsChip.textContent = `Bench ${Math.round(m.benchmark_score)}`;
+      pills.appendChild(bsChip);
+    }
     if (m.reasoning) {
       const rChip = document.createElement("span");
       rChip.className = "chip";
-      rChip.dataset.tone = "accent";
       rChip.textContent = "Reasoning";
       pills.appendChild(rChip);
     }
     if (m.thinking) {
       const tChip = document.createElement("span");
       tChip.className = "chip";
-      tChip.dataset.tone = "accent";
       tChip.textContent = "Thinking";
       pills.appendChild(tChip);
     }
@@ -1144,6 +1281,13 @@ function renderOpenCodeFreeModels() {
 
     card.append(head, nameEl);
     if (pills.childElementCount > 0) card.appendChild(pills);
+    if (m.benchmark_summary) {
+      const benchEl = document.createElement("div");
+      benchEl.className = "oc-bench-summary";
+      benchEl.textContent = m.benchmark_summary;
+      if (m.benchmark_source) benchEl.title = `Sumber: ${m.benchmark_source}`;
+      card.appendChild(benchEl);
+    }
     if (m.rank_reason) {
       const reasonEl = document.createElement("div");
       reasonEl.className = "oc-free-reason";
@@ -2460,6 +2604,9 @@ function renderState(data) {
     state.geminiQuota = data.gemini_quota;
   }
   renderGeminiQuota(state.geminiQuota, state.agyCapabilities);
+  if (data.update_status) {
+    renderAppUpdateStatus(data.update_status);
+  }
 
   // Settings & Logs
   $("#toggle-startup").checked = Boolean(data.app.startup_enabled);
@@ -4606,6 +4753,7 @@ function switchTab(tabName) {
     loadSkillsCatalog(false);
   } else if (tabName === "settings") {
     loadGeminiQuota();
+    checkAppUpdate(false);
   }
 }
 
@@ -4971,17 +5119,19 @@ function bindEvents() {
   });
   $("#btn-oc-models-refresh")?.addEventListener("click", () => loadOpenCodeOverview(true));
 
-  // Gemini Web/Desktop Quota Tracker (honest manual/429 tracker, no cookie scraping)
+  // Gemini Web/Desktop 2-Window Quota Tracker (honest manual/429 tracker, no cookie scraping)
   $("#form-gemini-quota")?.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    const rawPct = ($("#gem-input-pct")?.value || "").trim();
-    const rawPrompts = ($("#gem-input-prompts")?.value || "").trim();
-    const rawReset = ($("#gem-input-reset")?.value || "").trim();
+    const rawCurPct = ($("#gem-input-current-pct")?.value || "").trim();
+    const rawCurReset = ($("#gem-input-current-reset")?.value || "").trim();
+    const rawWkPct = ($("#gem-input-weekly-pct")?.value || "").trim();
+    const rawWkReset = ($("#gem-input-weekly-reset")?.value || "").trim();
     const body = {
       plan_tier: $("#gem-input-tier")?.value || "ai_pro",
-      remaining_pct: rawPct === "" ? null : Number(rawPct),
-      prompts_remaining: rawPrompts === "" ? null : Number(rawPrompts),
-      reset_at: rawReset ? new Date(rawReset).toISOString() : null,
+      current_used_pct: rawCurPct === "" ? 0 : Number(rawCurPct),
+      current_reset_at: rawCurReset ? new Date(rawCurReset).toISOString() : null,
+      weekly_used_pct: rawWkPct === "" ? 0 : Number(rawWkPct),
+      weekly_reset_at: rawWkReset ? new Date(rawWkReset).toISOString() : null,
       note: ($("#gem-input-note")?.value || "").trim(),
     };
     try {
@@ -4991,7 +5141,7 @@ function bindEvents() {
       });
       state.geminiQuota = res?.gemini_quota || res?.quota || res;
       renderGeminiQuota(state.geminiQuota, state.agyCapabilities);
-      showToast("Pelacak Quota Gemini disimpan.");
+      showToast("Batas penggunaan Gemini disimpan.");
     } catch (err) {
       showToast(err.message);
     }
@@ -5000,7 +5150,7 @@ function bindEvents() {
     try {
       const res = await apiFetch("/api/gemini/quota", {
         method: "POST",
-        body: JSON.stringify({ action: "record_429", note: "HTTP 429 / Limit tercatat manual" }),
+        body: JSON.stringify({ action: "record_429", scope: "current", note: "HTTP 429 / Limit tercatat manual" }),
       });
       state.geminiQuota = res?.gemini_quota || res?.quota || res;
       renderGeminiQuota(state.geminiQuota, state.agyCapabilities);
@@ -5009,19 +5159,33 @@ function bindEvents() {
       showToast(err.message);
     }
   });
-  $("#btn-gem-mark-reset")?.addEventListener("click", async () => {
+  $("#btn-gem-reset-current")?.addEventListener("click", async () => {
     try {
       const res = await apiFetch("/api/gemini/quota", {
         method: "POST",
-        body: JSON.stringify({ action: "mark_reset" }),
+        body: JSON.stringify({ action: "mark_reset", scope: "current" }),
       });
       state.geminiQuota = res?.gemini_quota || res?.quota || res;
       renderGeminiQuota(state.geminiQuota, state.agyCapabilities);
-      showToast("Status kuota Gemini direset.");
+      showToast("Penggunaan saat ini direset ke 0%.");
     } catch (err) {
       showToast(err.message);
     }
   });
+  $("#btn-gem-reset-weekly")?.addEventListener("click", async () => {
+    try {
+      const res = await apiFetch("/api/gemini/quota", {
+        method: "POST",
+        body: JSON.stringify({ action: "mark_reset", scope: "weekly" }),
+      });
+      state.geminiQuota = res?.gemini_quota || res?.quota || res;
+      renderGeminiQuota(state.geminiQuota, state.agyCapabilities);
+      showToast("Batas mingguan direset ke 0%.");
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  $("#btn-check-update")?.addEventListener("click", () => checkAppUpdate(true));
   $$(".oc-filter-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.opencodeFilter = btn.dataset.ocFilter || "all";

@@ -5121,6 +5121,7 @@ html[data-theme="dark"] .crud-dialog {
 
 .oc-table {
   width: 100%;
+  min-width: 580px;
   border-collapse: collapse;
   font-size: 0.79rem;
 }
@@ -5392,6 +5393,74 @@ html[data-theme="dark"] .crud-dialog {
   gap: 10px;
 }
 
+.gem-form-grid-5 {
+  display: grid;
+  grid-template-columns: 140px repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.gem-head-actions {
+  flex-wrap: wrap;
+}
+
+.gem-window-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 11px;
+  border-radius: 8px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+}
+
+.gem-window-label {
+  font-size: 0.79rem;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.gem-window-pct {
+  font-family: var(--font-mono);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.progress-fill[data-tone="warn"] {
+  background: var(--warn-line);
+}
+
+.progress-fill[data-tone="err"] {
+  background: var(--err-line);
+}
+
+.oc-bench-summary {
+  font-size: 0.73rem;
+  color: var(--ink-secondary);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.update-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.update-notes-excerpt {
+  margin: 10px 0 0;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  font-size: 0.76rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .gem-form-foot {
   display: flex;
   align-items: center;
@@ -5484,13 +5553,18 @@ html[data-theme="dark"] .crud-dialog {
   .gem-quota-compare {
     grid-template-columns: 1fr;
   }
-  .gem-form-grid {
+  .gem-form-grid,
+  .gem-form-grid-5 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .update-card-grid {
+    grid-template-columns: 1fr;
   }
 }
 
 @media (max-width: 640px) {
   .gem-form-grid,
+  .gem-form-grid-5,
   .oc-free-grid {
     grid-template-columns: 1fr;
   }
