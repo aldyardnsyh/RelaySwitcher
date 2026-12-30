@@ -61,10 +61,12 @@ jobs:
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 
-      - name: Build Windows Installer (.exe), Portable Zip, and SHA256SUMS
+      - name: Build Windows Installer (.exe with bundled cloudflared), Portable Zip, and SHA256SUMS
         shell: pwsh
+        # Optional Authenticode signing: set INNO_SIGNTOOL_CMD via repository secrets when a certificate is available.
+        # Example: signtool sign /f cert.pfx /p "$env:CERT_PWD" /tr http://timestamp.digicert.com /td sha256 /fd sha256 $f
         run: |
-          uv run --no-sync python packaging/build_installer.py --clean --require-installer
+          uv run --no-sync python packaging/build_installer.py --clean --download-cloudflared --require-cloudflared --require-installer
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-ChildItem -LiteralPath dist -File | Format-Table Name, Length
           Get-Content -LiteralPath dist\SHA256SUMS.txt
