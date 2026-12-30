@@ -8,9 +8,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 - Open-source repository foundation: MIT License, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue/PR templates, and GitHub Actions CI/Release workflows.
-- Dynamic free-tier OpenCode model discovery and ranking (`is_free_model`, `rank_free_models`, `opencode_free_only` config) with reasoning/thinking priority, context-window fallback chain, cooldown tracking, and live refresh.
-- Honest Gemini Web/Desktop quota and reset tracker (`gemini_quota.py` + `GET/POST /api/gemini/quota`) separated from live Antigravity CLI Gemini bucket usage, with explicit `manual`, `event_429`, and `agy_shared` sources and no browser cookie scraping.
-- Research documentation comparing desktop app stacks (Tauri v2 vs Wails vs Go+Rust hybrid vs Python), Gemini quota visibility, and OpenCode free-model rotation (`docs/research/`).
+- Windows installer packaging pipeline (`packaging/RelaySwitcher.spec`, `packaging/RelaySwitcher.iss`, `packaging/build_installer.py`) producing per-user `RelaySwitcher-Setup-<version>-win64.exe` (zero admin UAC), portable `.zip`, and `SHA256SUMS.txt` on `v*.*.*` tags via `windows-latest`.
+- Read-only GitHub Releases update checker (`update_checker.py`, `GET /api/update/check`) with strict `api.github.com` HTTPS host pinning, semver comparison, 3600s cache, zero telemetry, and Settings UI card.
+- Benchmark-first free-tier OpenCode model discovery and ranking (`is_free_model`, `rank_free_models`, `BENCHMARK_REGISTRY`, `opencode_free_only` config) prioritizing verified coding/reasoning benchmarks over raw context window size, with explicit `verified`, `partial`, and `unverified` (stealth) status badges, cooldown tracking, and live refresh.
+- Honest two-window Gemini Web/Desktop quota tracker (`gemini_quota.py`, `GET/POST /api/gemini/quota`) matching Gemini's `Penggunaan saat ini` and `Batas mingguan` percentage-used windows with independent reset countdowns, separated from live Antigravity CLI Gemini bucket usage, with explicit `manual`, `event_429`, and `agy_shared` sources and no browser cookie scraping.
+- Frozen-mode `APP_DIR` vs `DATA_DIR` (`%LOCALAPPDATA%\RelaySwitcher\data`) path separation in `hub_core.py` so PyInstaller builds preserve user data across upgrades.
+- Research documentation comparing desktop app stacks (Tauri v2 vs Wails vs Go+Rust hybrid vs Python), Gemini quota visibility, and benchmark-backed OpenCode free-model ranking (`docs/research/`).
 
 ### Changed
 - Rebranded application, MCP server title, and desktop UI to **RelaySwitcher** while keeping the MCP server key `gemini-agy-hub` for backward compatibility with existing configs.

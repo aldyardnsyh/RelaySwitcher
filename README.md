@@ -34,9 +34,10 @@ Built for Windows first, RelaySwitcher runs a local MCP Streamable HTTP server (
 ## Key Features
 
 - **Multi-Executor Satu Jiwa**: Shared SQLite Kanban store (`hub.db`) and structured context envelopes let tasks move between Gemini, Antigravity Desktop, and OpenCode without losing state, artifacts, or verification criteria.
-- **Auto-Synced Free OpenCode Ranking**: Discovers available models from the local `opencode` CLI, filters to genuinely free-tier models when `opencode_free_only` is enabled, ranks them by reasoning/thinking capability and context length, applies per-model cooldowns, and exposes live session logs.
-- **AGY and Gemini Quota Monitor**: Displays Antigravity CLI model quota side by side with a separate, honest Gemini Web/Desktop consumer quota tracker (`manual`, `event_429`, or `agy_shared` sources with reset countdowns). Consumer quota is never fabricated as live and browser cookies are never scraped.
-- **Full-Page Project and Board Manager**: Manage projects, Kanban boards, task handoffs, and workspace boundaries inside a desktop dashboard built with local fonts and Light/Dark themes.
+- **Benchmark-Backed Free OpenCode Ranking**: Discovers available models from the local `opencode` CLI, filters to genuinely free-tier models when `opencode_free_only` is enabled, prioritizes verified coding and reasoning benchmark performance over raw context window size, clearly marks unverified or stealth models, applies per-model cooldowns, and exposes live session logs.
+- **AGY Live + 2-Window Gemini Quota Tracker**: Displays Antigravity CLI model quota side by side with an honest Gemini Web/Desktop consumer quota tracker modeled after Gemini's real usage screen (`Penggunaan saat ini` and `Batas mingguan` percentage-used windows with reset countdowns). Consumer quota is never fabricated as live and browser cookies are never scraped.
+- **GitHub Releases Update Check**: Checks the official `aldyardnsyh/RelaySwitcher` GitHub Releases endpoint (read-only HTTPS, cached, zero telemetry) and surfaces direct links to new Windows installer (`.exe`) and portable builds right inside Settings.
+- **Full-Page Project and Board Manager**: Manage projects, Kanban boards, task handoffs, and workspace boundaries inside a desktop dashboard built with self-hosted fonts and Light/Dark themes.
 - **Role and Skill Clustering**: Inspect local agent skills and roles cataloged from the environment to route tasks consistently.
 - **Hardened Tunnel Lifecycle**: Manages `cloudflared` Quick Tunnel startup, shutdown, health diagnostics, and fallback messaging with zero orphaned processes when closed cleanly.
 
@@ -49,14 +50,21 @@ Built for Windows first, RelaySwitcher runs a local MCP Streamable HTTP server (
 
 See [SECURITY.md](SECURITY.md) for the full policy and reporting instructions.
 
-## Requirements
+## Installation (Windows)
 
-- Windows 10 or 11 (primary tested platform)
-- Python 3.11+ (3.12 recommended)
-- [uv](https://docs.astral.sh/uv/) package manager
-- Optional executors/tools installed locally: `cloudflared`, Antigravity Desktop (`agy`), and `opencode`
+### Option 1: Windows Installer (Recommended)
 
-## Quickstart
+1. Download `RelaySwitcher-Setup-<version>-win64.exe` (or `RelaySwitcher-<version>-win64-portable.zip`) from [GitHub Releases](https://github.com/aldyardnsyh/RelaySwitcher/releases).
+2. Verify the download against `SHA256SUMS.txt` if desired:
+   ```powershell
+   Get-FileHash .\RelaySwitcher-Setup-*.exe -Algorithm SHA256
+   ```
+3. Run the installer. It installs per-user under `%LOCALAPPDATA%\RelaySwitcher` with no admin UAC prompt, adds Bright Navy Desktop and Start Menu shortcuts, and offers an optional Start-with-Windows toggle.
+4. When a newer tag is published on GitHub Releases, Settings -> **Pembaruan Aplikasi** detects it automatically and provides a direct download link.
+
+### Option 2: Run From Source
+
+Requirements: Windows 10 or 11, Python 3.11+ (3.12 recommended), [uv](https://docs.astral.sh/uv/), and optional local tools (`cloudflared`, `agy`, `opencode`).
 
 ```powershell
 git clone https://github.com/aldyardnsyh/RelaySwitcher.git
@@ -75,10 +83,24 @@ uv run python app.py
 uv run python install_shortcuts.py
 ```
 
+### Building the Windows Installer Locally
+
+Requires PyInstaller and Inno Setup 6 (`ISCC.exe`):
+
+```powershell
+uv pip install pyinstaller
+uv run --no-sync python packaging/build_installer.py --clean
+```
+
+Outputs are written to `dist/`:
+- `RelaySwitcher-Setup-<version>-win64.exe`
+- `RelaySwitcher-<version>-win64-portable.zip`
+- `SHA256SUMS.txt`
+
 ### Verification
 
 ```powershell
-uv run python -m py_compile agy_capabilities.py agy_dispatcher.py app.py cloudflared_manager.py context_envelope.py gemini_quota.py hub_core.py install_shortcuts.py kanban_store.py opencode_dispatcher.py reinstall_relay.py roles_registry.py server.py skill_catalog.py workspace_fs.py
+uv run python -m py_compile agy_capabilities.py agy_dispatcher.py app.py cloudflared_manager.py context_envelope.py gemini_quota.py hub_core.py install_shortcuts.py kanban_store.py opencode_dispatcher.py reinstall_relay.py roles_registry.py server.py skill_catalog.py update_checker.py workspace_fs.py
 uv run python -m unittest discover -s tests -p "test_*.py"
 node --check ui/app.js
 ```
@@ -94,9 +116,9 @@ node --check ui/app.js
 
 ## Open-Source Roadmap
 
+- [x] **Windows `.exe` Installer & Portable Zip Pipeline**: Automated PyInstaller + Inno Setup 6 builds via `.github/workflows/release.yml` on `v*.*.*` tags.
 - [ ] **v5.x stabilization**: Expand cross-machine setup checks, headless diagnostics, and test coverage around tunnel recovery and model rotation.
-- [ ] **Single-binary desktop evaluation**: Follow findings in `docs/research/ARCHITECTURE_STACK.md` to evaluate migrating the shell/runtime from Python + pywebview toward **Tauri v2** (Rust + WebView2) or **Wails** (Go + WebView2) for smaller installers, lower idle RAM, and faster startup.
-- [ ] **Automated native release matrix**: Enable signed binary builds inside `.github/workflows/release.yml` once a native target is selected.
+- [ ] **Native binary evaluation**: Follow findings in `docs/research/ARCHITECTURE_STACK.md` to evaluate migrating the shell/runtime from Python + pywebview toward **Wails** (Go + WebView2) or **Tauri v2** (Rust + WebView2) for smaller installers, lower idle RAM, and faster startup.
 
 ## License
 
