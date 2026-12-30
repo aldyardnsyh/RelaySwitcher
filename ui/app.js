@@ -1278,7 +1278,7 @@ function renderAppUpdateStatus(u) {
   const notesEl = $("#update-notes-excerpt");
   if (!u) return;
 
-  const curVer = u.current_version ? `v${String(u.current_version).replace(/^v/, "")}` : "v1.1.0";
+  const curVer = u.current_version ? `v${String(u.current_version).replace(/^v/, "")}` : "v1.2.0";
   const latVer = u.latest_version ? `v${String(u.latest_version).replace(/^v/, "")}` : "-";
   if (curEl) curEl.textContent = curVer;
   if (latEl) latEl.textContent = latVer;

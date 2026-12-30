@@ -178,7 +178,7 @@ class UpdateCheckerService:
 
     def __init__(
         self,
-        current_version: str = "1.1.0",
+        current_version: str = "1.2.0",
         *,
         repo: str = GITHUB_REPO,
         cache_ttl_seconds: float = DEFAULT_CACHE_TTL_SECONDS,

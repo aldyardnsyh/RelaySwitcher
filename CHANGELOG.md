@@ -7,6 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `MINOR`: Backward-compatible new features, executors, or installer enhancements.
 - `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
+## [1.2.0] - 2026-12-30
+
+### Added
+- **Derived `lifecycle_state` (Active vs Completed vs Archived)**: Boards and projects now compute true completion state (`active` when unarchived with incomplete/empty tasks, `completed` when all tasks are done, `archived` when archived), powering truthful `Aktif | Selesai | Dipin | Arsip | Semua` filters and KPI counts.
+- **Activity Recency & Smart Default Board**: Bumps `last_activity_at` across task, subtask, review, and thread updates, sorts projects/boards/tasks by latest activity first, and opens the most recently active board on startup.
+- **Card & List Disambiguation Parity**: Project-scope Kanban cards and List rows show board/phase pills, role badges, subtask progress, story points, and relative recency, plus a Sort selector (`Terbaru diubah | Prioritas | ID`).
+
+### Fixed
+- **Kanban Card Crushing & `700x900` Breakpoint**: Prevented vertical crushing in crowded Kanban columns (scrollable columns with `flex-shrink: 0` cards), fixed the `641-740px` layout collision, kept role filter chips on one scrollable horizontal row, aligned `Task Berjalan` KPI counts, and fixed dark/light control contrast (`WCAG 1.4.11`).
+- **Contextual Chrome & Security Hardening**: Made topbar actions context-aware per tab, placed active OpenCode sessions above the failover policy banner, added CSWSH Origin guarding on WebSockets, hardened Swarm/update_checker edge cases, and isolated the `SkillCatalogService` unit test fixture for clean CI runners.
+
 ## [1.1.0] - 2026-12-30
 
 ### Added
