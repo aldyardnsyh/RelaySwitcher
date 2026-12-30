@@ -7,6 +7,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ## [5.0.0] - 2026-12-30
 
 ### Added
+- Publisher and Windows PE metadata for **PogungSoftwareHouseTeam (PSHT)** (`packaging/version_info.py`, `RelaySwitcher.spec`, `RelaySwitcher.iss`, `LICENSE`, `pyproject.toml`), with optional Authenticode signing support (`INNO_SIGNTOOL_CMD` / `#ifdef SignToolCmd`).
+- Zero-CLI bundled `cloudflared.exe` build pipeline (`THIRD_PARTY_NOTICES.md`, `packaging/build_installer.py`, `.github/workflows/release.yml`) staging official Cloudflare `cloudflared` (Apache-2.0) into gitignored `build/vendor/bin/cloudflared.exe` for both the Windows installer and portable zip.
+- Dependency Manager (`dependency_manager.py`, `GET /api/deps/status`, `POST /api/deps/install-cloudflared`, `POST /api/deps/configure-opencode`) with strict `bundled > managed > system` `cloudflared` lookup priority, pinned HTTPS official downloader with PE/`--version` checks, and non-destructive OpenCode MCP config merging with `.bak` backups.
+- Cross-executor Swarm & Sub-Agent orchestration (`swarm_orchestrator.py`, MCP tool #16 `orchestrate_swarm`, `/api/swarm/*`) with file-ownership conflict rejection, bounded parallel OpenCode sub-agents with benchmark-ranked free-tier 429 failover, AGY/Gemini dispatch, `review_worker` auto-respawn, and `stop_swarm`.
+- Dependency Readiness card (`Koneksi`), Swarm & Sub-Agent Monitor (`OpenCode`), and PSHT publisher/copyright display (`Pengaturan` + sidebar footer).
 - Open-source repository foundation: MIT License, `CONTRIBUTING.md`, `SECURITY.md`, `CODE_OF_CONDUCT.md`, issue/PR templates, and GitHub Actions CI/Release workflows.
 - Windows installer packaging pipeline (`packaging/RelaySwitcher.spec`, `packaging/RelaySwitcher.iss`, `packaging/build_installer.py`) producing per-user `RelaySwitcher-Setup-<version>-win64.exe` (zero admin UAC), portable `.zip`, and `SHA256SUMS.txt` on `v*.*.*` tags via `windows-latest`.
 - Read-only GitHub Releases update checker (`update_checker.py`, `GET /api/update/check`) with strict `api.github.com` HTTPS host pinning, semver comparison, 3600s cache, zero telemetry, and Settings UI card.

@@ -1,7 +1,9 @@
 [project]
 name = "gemini-agy-mcp-hub"
 version = "5.0.0"
-description = "Relay - Desktop & System Tray MCP Hub connecting Gemini (Orchestrator), Antigravity Desktop, and OpenCode without API keys."
+description = "RelaySwitcher - Desktop & System Tray MCP Hub connecting Gemini (Orchestrator), Antigravity Desktop, and OpenCode without API keys."
+authors = [{ name = "PogungSoftwareHouseTeam (PSHT)" }]
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
     "mcp>=1.9.0",
