@@ -14,7 +14,8 @@
 #endif
 
 #define AppName "RelaySwitcher"
-#define AppPublisher "aldyardnsyh"
+#define AppPublisher "PogungSoftwareHouseTeam (PSHT)"
+#define AppCopyright "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 #define AppURL "https://github.com/aldyardnsyh/RelaySwitcher"
 #define AppUpdatesURL "https://github.com/aldyardnsyh/RelaySwitcher/releases"
 #define AppExeName "RelaySwitcher.exe"
@@ -28,6 +29,13 @@ AppPublisher={#AppPublisher}
 AppPublisherURL={#AppURL}
 AppSupportURL={#AppURL}/issues
 AppUpdatesURL={#AppUpdatesURL}
+AppCopyright={#AppCopyright}
+VersionInfoCompany={#AppPublisher}
+VersionInfoCopyright={#AppCopyright}
+VersionInfoProductName={#AppName}
+VersionInfoProductVersion={#AppVersion}
+VersionInfoDescription=RelaySwitcher Setup Installer
+VersionInfoVersion={#AppVersion}.0
 DefaultDirName={localappdata}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
@@ -47,6 +55,10 @@ SolidCompression=yes
 WizardStyle=modern
 CloseApplications=force
 RestartApplications=no
+#ifdef SignToolCmd
+SignTool=relayswitcher {#SignToolCmd}
+SignedUninstaller=yes
+#endif
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -56,7 +68,8 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 Name: "startup"; Description: "Start {#AppName} automatically when I sign in to Windows"; GroupDescription: "Startup:"
 
 [Files]
-; Bundle PyInstaller onedir output; never bundle user databases or config.json.
+; Bundle PyInstaller onedir output (includes staged bin\cloudflared.exe & THIRD_PARTY_NOTICES.md when built).
+; Never bundle user databases, config.json, logs, or live data directory.
 Source: "{#DistDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "hub.db*,config.json,bridge_state.json,*.log,*.pid,data\*"
 Source: "..\assets\relay-navy.ico"; DestDir: "{app}\assets"; Flags: ignoreversion
 
