@@ -669,7 +669,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         # state_payload exposes v5.0 RelaySwitcher name/version and tunnel health fields
         st = self.client.get("/api/state").json()
         self.assertEqual(st["app"]["name"], "RelaySwitcher")
-        self.assertEqual(st["app"]["version"], "1.4.2")
+        self.assertEqual(st["app"]["version"], "1.4.3")
         self.assertIn("dns_ready", st["tunnel"])
         self.assertIn("dns_status", st["tunnel"])
         self.assertIn("diagnostics", st["tunnel"])
@@ -831,7 +831,7 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             self.assertEqual(mcp_r.status_code, 200)
             payload_text = mcp_r.json()["result"]["content"][0]["text"]
             rs = json.loads(payload_text)
-            self.assertEqual(rs["version"], "1.4.2")
+            self.assertEqual(rs["version"], "1.4.3")
             self.assertIn("tunnel_health", rs)
             self.assertIn("opencode_sessions", rs)
             self.assertIn("gemini_quota", rs)
@@ -1712,6 +1712,58 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
             for s in emitted[-2:]
         )
         self.assertTrue(cleared, f"Expected prompt cleared on ready, got tail: {emitted[-2:]}")
+
+    def test_v143_mcp_path_token_and_well_known_404(self):
+        from starlette.testclient import TestClient
+
+        orig_snap = self.runtime.tunnel.snapshot
+        try:
+            self.runtime.tunnel.snapshot = lambda: {
+                **orig_snap(),
+                "public_url": "https://pc.tail.ts.net",
+            }
+            st = self.client.get("/api/state").json()
+            expected_url = f"https://pc.tail.ts.net/mcp/{self.runtime.auth_token}"
+            self.assertEqual(st["endpoints"]["gemini_url_with_token"], expected_url)
+            self.assertEqual(st["endpoints"]["gemini_base_url"], "https://pc.tail.ts.net/mcp")
+        finally:
+            self.runtime.tunnel.snapshot = orig_snap
+
+        gw_app = hub_core.UntrustedTunnelGatewayASGI(self.app)
+        gw = TestClient(gw_app, client=("127.0.0.1", 50001))
+        # 1. Valid path-embedded token -> 200 OK with >= 16 tools
+        r_ok = gw.post(
+            f"/mcp/{self.runtime.auth_token}",
+            headers={"Accept": "application/json, text/event-stream", "Content-Type": "application/json"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+        )
+        self.assertEqual(r_ok.status_code, 200)
+        tools = r_ok.json()["result"]["tools"]
+        self.assertGreaterEqual(len(tools), 16)
+
+        # 2. Invalid path-embedded token -> 401 Unauthorized (never leaks secret)
+        r_bad = gw.post(
+            "/mcp/invalid-token",
+            headers={"Accept": "application/json, text/event-stream", "Content-Type": "application/json"},
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+        )
+        self.assertEqual(r_bad.status_code, 401)
+        self.assertNotIn(self.runtime.auth_token, r_bad.text)
+
+        # 3. OAuth/resource discovery probe -> 404 Not Found (NOT 403)
+        r_wk = gw.get("/.well-known/oauth-protected-resource")
+        self.assertEqual(r_wk.status_code, 404)
+
+        # 4. Dashboard & local API remain strictly 403 Forbidden
+        self.assertEqual(gw.get("/").status_code, 403)
+        self.assertEqual(gw.get("/api/state").status_code, 403)
+
+        # 5. comm_logs recorded safe non-secret diagnostic entry for 401
+        logs = hub_core._get_store().list_comm_logs(limit=10)
+        rej = [l for l in logs if l.get("action") == "mcp_auth_rejected"]
+        self.assertTrue(len(rej) >= 1)
+        self.assertNotIn("invalid-token", str(rej[0].get("detail", "")))
+        self.assertNotIn(self.runtime.auth_token, str(rej[0].get("detail", "")))
 
 
 if __name__ == "__main__":

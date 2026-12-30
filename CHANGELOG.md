@@ -7,6 +7,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `MINOR`: Backward-compatible new features, executors, or installer enhancements.
 - `PATCH`: Backward-compatible bug fixes, security hardening, and documentation updates.
 
+## [1.4.3] - 2026-12-31
+
+### Fixed
+- **Path-Embedded MCP Token (`/mcp/<token>`) for Gemini Custom Connectors**: `HubRuntime.get_gemini_urls()` now generates `https://<tunnel>/mcp/<token>` so clients that strip `?token=...` query strings on MCP sub-requests remain authenticated. `RelaySecurityMiddleware` verifies the segment in constant time (`secrets.compare_digest`) and rewrites to `/mcp`, while continuing to accept `Authorization: Bearer` and `?token=` authentication.
+- **Return `404` on Remote `/.well-known/*` OAuth Discovery Probes**: Remote `/.well-known/oauth-protected-resource` (and other `/.well-known/*`) probes now return `404 Not Found` instead of `403 Forbidden` so MCP clients do not falsely report an unsupported OAuth configuration.
+- **Safe Non-Secret `401` Auth Logging**: Remote `/mcp*` rejections log method and presence flags (`has_bearer`, `has_query`, `has_path_token`) to `comm_logs` without ever recording token values.
+
 ## [1.4.2] - 2026-12-31
 
 ### Fixed

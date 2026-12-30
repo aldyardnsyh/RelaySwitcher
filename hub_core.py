@@ -82,7 +82,7 @@ try:
 except Exception:
     AgyBridgeManager = None  # type: ignore[assignment,misc]
 
-APP_VERSION = "1.4.2"
+APP_VERSION = "1.4.3"
 APP_PUBLISHER = "PogungSoftwareHouseTeam (PSHT)"
 APP_COPYRIGHT = "Copyright (c) 2026 PogungSoftwareHouseTeam (PSHT)"
 
@@ -2966,7 +2966,7 @@ class HubRuntime:
         if not pub:
             return {"with_token": "", "base_url": "", "bearer_token": self.auth_token}
         return {
-            "with_token": f"{pub}/mcp?token={self.auth_token}",
+            "with_token": f"{pub}/mcp/{self.auth_token}",
             "base_url": f"{pub}/mcp",
             "bearer_token": self.auth_token,
         }
@@ -3248,6 +3248,12 @@ class RelaySecurityMiddleware(BaseHTTPMiddleware):
         # Dashboard UI, static assets, and /api/* are strictly localhost-only.
         if not is_mcp_path:
             if not is_local:
+                # Return 404 (not 403) on OAuth/resource discovery probes so MCP clients
+                # do not misclassify token-authenticated servers as broken OAuth servers.
+                if path.startswith("/.well-known/"):
+                    return _apply_security_headers(
+                        JSONResponse({"error": "Not Found"}, status_code=404)
+                    )
                 return _apply_security_headers(
                     JSONResponse(_error_body("forbidden", "Local dashboard only"), status_code=403)
                 )
@@ -3296,12 +3302,30 @@ class RelaySecurityMiddleware(BaseHTTPMiddleware):
             bearer_ok = bool(provided_bearer) and secrets.compare_digest(provided_bearer, token)
         provided_query = request.query_params.get("token", "").strip()
         query_ok = bool(token) and bool(provided_query) and secrets.compare_digest(provided_query, token)
+        path_token_ok = False
+        if path.startswith("/mcp/"):
+            seg = path[5:].strip("/")
+            if token and seg and "/" not in seg and secrets.compare_digest(seg, token):
+                path_token_ok = True
 
-        if not (bearer_ok or query_ok):
+        if not (bearer_ok or query_ok or path_token_ok):
+            _log_comm(
+                "gemini",
+                "mcp_auth_rejected",
+                status="rejected",
+                detail=(
+                    f"{request.method} path_prefix=/mcp "
+                    f"has_bearer={bool(auth_header)} has_query={bool(provided_query)} has_path_token={path.startswith('/mcp/')}"
+                ),
+            )
             err_headers = _mcp_cors_headers(request) if origin else None
             return _apply_security_headers(
                 JSONResponse({"error": "Unauthorized"}, status_code=401, headers=err_headers)
             )
+
+        if path_token_ok:
+            request.scope["path"] = "/mcp"
+            request.scope["raw_path"] = b"/mcp"
 
         response = await call_next(request)
         return _apply_security_headers(_apply_cors_headers(response, _mcp_cors_headers(request)))
