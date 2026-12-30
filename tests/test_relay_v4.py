@@ -561,12 +561,28 @@ class TestHubCoreIntegrationAndSecurity(unittest.TestCase):
         self.assertIn("projects", sb.json())
         self.assertIn("agy_capabilities", sb.json())
 
-        # Skill & Role discovery endpoints
-        sk = self.client.get("/api/skills")
-        self.assertEqual(sk.status_code, 200)
-        self.assertGreaterEqual(sk.json()["total_skills"], 1)
-        self.assertGreaterEqual(sk.json()["total_clusters"], 1)
-        self.assertGreater(len(sk.json()["roles"]), 19)
+        # Skill & Role discovery endpoints (use isolated temp fixture so clean CI runners pass without user skills)
+        with tempfile.TemporaryDirectory() as sk_td:
+            sk_root = Path(sk_td) / "agents"
+            (sk_root / "flux-image").mkdir(parents=True)
+            (sk_root / "flux-image" / "SKILL.md").write_text(
+                "---\nname: flux-image\ndescription: Generate images with FLUX. Triggers: flux, image\n---\n# FLUX\n",
+                encoding="utf-8",
+            )
+            fake_svc = skill_catalog.SkillCatalogService(roots=[("agents", sk_root)])
+            orig_get_svc = hub_core.get_skill_catalog_service
+            orig_roles_svc = roles_registry.get_skill_catalog_service
+            hub_core.get_skill_catalog_service = lambda: fake_svc
+            roles_registry.get_skill_catalog_service = lambda: fake_svc
+            try:
+                sk = self.client.get("/api/skills")
+                self.assertEqual(sk.status_code, 200)
+                self.assertGreaterEqual(sk.json()["total_skills"], 1)
+                self.assertGreaterEqual(sk.json()["total_clusters"], 1)
+                self.assertGreater(len(sk.json()["roles"]), 19)
+            finally:
+                hub_core.get_skill_catalog_service = orig_get_svc
+                roles_registry.get_skill_catalog_service = orig_roles_svc
 
     def test_skill_clustering_and_open_ended_dynamic_roles(self):
         with tempfile.TemporaryDirectory() as td:
